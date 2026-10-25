@@ -150,6 +150,12 @@ void send_task(void *pvParameters)
             {
                 /* bit1：此刻车辆确实处于导航状态，方便对着位姿判断场景 */
                 pose_telemetry.valid |= SERIAL_POSE_VALID_NAVIGATION;
+                /* bit3：导航中但跟踪被按键暂停；此时 bit2 必然为 0，
+                 * 上位机据此显示 paused 而不是 off。 */
+                if (state.nav_tracking_paused != 0U)
+                {
+                    pose_telemetry.valid |= SERIAL_POSE_VALID_PAUSED;
+                }
             }
             app_serial_send_pose(&pose_telemetry);
         }

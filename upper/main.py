@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from collections import deque
 import math
+import os
 from pathlib import Path
 import re
 import time
@@ -25,14 +26,18 @@ except ImportError:
 from protocol import (
     BALANCE, HEARTBEAT, MOTION, NAVIGATION, PROTECT, STATE, SUPPORT,
     VALID_ATTITUDE, VALID_CONTROL, VALID_IMU, VALID_LIFT, VALID_MOTION,
-    VALID_STATE, POSE_VALID_DATA, POSE_VALID_NAVIGATION, CalibrationTelemetry,
+    VALID_STATE, POSE_VALID_DATA, POSE_VALID_NAVIGATION, POSE_VALID_PAUSED,
+    CalibrationTelemetry,
     NavPoseTelemetry, SequenceTracker, Telemetry, TelemetryParser,
     calibration_frame,
     command_frame, feedforward_frame, pid_frame, steering_feedforward_frame,
     pose_reset_frame, steering_frame,
 )
+from nav_log import NavLogWriter
 
 BAUD = 115200
+# 离开导航后继续记录这么久，用来抓"倒下/进保护"前后的几帧
+NAV_LOG_TAIL_S = 3.0
 
 # 参考路径直接从车端路径表读，避免上位机再抄一份、两边改不同步。
 # 只认 `nav_path_points[] = {...}` 这一段的 {x f, y f} 形式。
@@ -76,7 +81,7 @@ DRAW_PERIOD_S = 0.2
 TIMEOUT_NOTICE = "Telemetry timeout; protection requested."
 # 显示在窗口标题里。桌面上存在多份仓库副本，靠这个标记一眼看出窗口跑的是哪份
 # 代码：标题里没有这个标记，就说明打开的是旧副本或改动前的旧进程。
-UI_VERSION = "v14-guard"
+UI_VERSION = "v15-navbuttons"
 MODES = ("Button", "Serial", "Calibration")
 STATES = ("Protect", "Balance", "Navigation", "Support")
 CHARTS = (
@@ -123,6 +128,12 @@ class Console(tk.Tk):
         self.latest_pose: NavPoseTelemetry | None = None
         # 轨迹页顶部的路径跟踪读数（车端算出的目标速度/航向/横向偏差）
         self.nav_text = tk.StringVar(value="Nav: off")
+        # 每次进入导航自动写一个 CSV（0x80 遥测 + 0x82 位姿的所有字段），
+        # 用于复盘摔倒/跑偏；文件在 upper/logs 下，掉线或关闭时也会保留已写入的行。
+        self.nav_log = NavLogWriter(Path(__file__).resolve().parent / "logs")
+        self.nav_log_status = tk.StringVar(value="Nav log: idle")
+        self.nav_log_last_seen = 0.0
+        self.nav_was_navigating = False
 
         self.status = tk.StringVar(value="Disconnected")
         self.port_name = tk.StringVar()
@@ -237,6 +248,12 @@ class Console(tk.Tk):
                       font=("Segoe UI", 11, "bold")).grid(
                           row=2, column=col * 2 + 1, sticky="w",
                           padx=(4, 16), pady=(6, 0))
+        # 导航日志状态放在常显的 Vehicle state 框里，不跟 Live values 一起被裁。
+        ttk.Label(state, textvariable=self.nav_log_status).grid(
+            row=3, column=0, columnspan=6, sticky="w", pady=(6, 0))
+        ttk.Button(state, text="Open nav log folder",
+                   command=self.open_nav_logs).grid(
+                       row=3, column=6, columnspan=2, sticky="e", pady=(6, 0))
 
         control = ttk.LabelFrame(root, text="Motion control", padding=8)
         control.grid(row=2, column=0, sticky="ew", pady=(8, 0))
@@ -490,11 +507,14 @@ class Console(tk.Tk):
         self.last_heartbeat_at = 0.0
         self.last_protect_at = 0.0
         self.latest_frame = None
+        self._stop_nav_log("reconnect")
+        self.nav_log_status.set("Nav log: idle")
         self.reset_history()
         self.connect_button.configure(text="Disconnect")
         self.status.set("Waiting for telemetry")
 
     def disconnect(self) -> None:
+        self._stop_nav_log("disconnect")
         self.keyboard_enabled.set(False)
         self.pressed_keys.clear()
         if self.port is not None:
@@ -668,6 +688,10 @@ class Console(tk.Tk):
 
     def display(self, frame: Telemetry) -> None:
         now = time.monotonic()
+        try:
+            self._log_nav_frame(frame, now)
+        except OSError as exc:
+            self._abort_nav_log(exc)
         if self.last_telemetry_at > 0.0:
             self.periods.append((now - self.last_telemetry_at) * 1000.0)
             self.metrics["frame_period"].set(
@@ -807,6 +831,13 @@ class Console(tk.Tk):
         超时），此时显示 "--" 并且不往轨迹里加点，避免画出一条假的线。
         """
         self.latest_pose = frame
+        # 位姿帧也写一行；即使 pose_valid=0 也保留，摔倒瞬间的无效帧同样是线索。
+        if self.nav_log.active:
+            try:
+                self.nav_log.write("pose", self.latest_frame, frame,
+                                   time.monotonic(), extra=self._log_extra())
+            except OSError as exc:
+                self._abort_nav_log(exc)
         if not frame.valid & POSE_VALID_DATA:
             self.metrics["pose"].set("--")
             self.metrics["pose_path"].set("--")
@@ -818,7 +849,10 @@ class Console(tk.Tk):
         # 帧里是 rad/s，这里换成 deg/s 方便和 Yaw 那一栏的变化速度直接对比
         self.metrics["pose_yaw_rate"].set(
             f"{frame.yaw_rate_rad_s * DEG_PER_RAD:.1f}")
-        if frame.nav_active:
+        if (frame.nav_paused) and (frame.valid & POSE_VALID_NAVIGATION):
+            # C13 短按暂停：车还在导航状态、原地平衡，但跟踪指令已清 0
+            self.nav_text.set("Nav: paused (C13 to resume)")
+        elif frame.nav_active:
             # 区分"算出了指令"和"真的在跟路线"：前者只要位姿可信、路径非空就有，
             # 保护状态下手推车也能看到；后者还要求车辆处于导航状态（控制环才会用它）。
             nav_state = ("driving" if frame.valid & POSE_VALID_NAVIGATION
@@ -832,6 +866,63 @@ class Console(tk.Tk):
             self.nav_text.set("Nav: off")
         self.vehicle_pose_points.append((frame.x_m, frame.y_m))
         # 不在这里单独重画：下一次 display() 的限流重画会带上它，避免额外开销
+
+    def _log_extra(self) -> dict[str, int]:
+        return {"lost": self.sequence.lost,
+                "bad_frames": self.parser.bad_frames}
+
+    def _log_nav_frame(self, frame: Telemetry, now: float) -> None:
+        """Start/stop the per-run CSV and append one row per telemetry frame."""
+        state_valid = bool(frame.valid & VALID_STATE)
+        navigating = ((frame.vehicle_mode == NAVIGATION) if state_valid
+                      else self.nav_was_navigating)
+        extra = self._log_extra()
+        if navigating:
+            if (not self.nav_log.active) or (not self.nav_was_navigating):
+                path = self.nav_log.start(now_mono=now)
+                print(f"[nav log] recording {path}")
+                self.nav_log_status.set(f"Nav log: recording {path.name}")
+            self.nav_log_last_seen = now
+            self.nav_log.write("telemetry", frame, self.latest_pose, now, extra)
+            self.nav_log_status.set(
+                f"Nav log: recording {self.nav_log.path.name} "
+                f"({self.nav_log.rows} rows)")
+        elif self.nav_log.active:
+            if (now - self.nav_log_last_seen) <= NAV_LOG_TAIL_S:
+                self.nav_log.write("telemetry", frame, self.latest_pose, now, extra)
+            else:
+                path = self.nav_log.path
+                rows = self.nav_log.rows
+                self.nav_log.stop()
+                self.nav_log_status.set(
+                    f"Nav log: saved {path.name} ({rows} rows)")
+                print(f"[nav log] saved {path} ({rows} rows)")
+        self.nav_was_navigating = navigating
+
+    def _abort_nav_log(self, exc: OSError) -> None:
+        path = self.nav_log.path
+        self.nav_log.stop()
+        self.nav_log_status.set(f"Nav log error: {exc}")
+        print(f"[nav log] error: {exc} (partial file: {path})")
+
+    def _stop_nav_log(self, reason: str) -> None:
+        if self.nav_log.active:
+            path = self.nav_log.path
+            rows = self.nav_log.rows
+            self.nav_log.stop()
+            self.nav_log_status.set(f"Nav log: saved {path.name} ({rows} rows)")
+            print(f"[nav log] saved {path} ({rows} rows, {reason})")
+        else:
+            self.nav_log_status.set("Nav log: idle")
+        self.nav_log_last_seen = 0.0
+        self.nav_was_navigating = False
+
+    def open_nav_logs(self) -> None:
+        try:
+            self.nav_log.log_dir.mkdir(parents=True, exist_ok=True)
+            os.startfile(self.nav_log.log_dir)
+        except (OSError, AttributeError) as exc:
+            messagebox.showerror("Open nav log folder", str(exc))
 
     def reset_history(self) -> None:
         self.samples.clear()

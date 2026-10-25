@@ -146,10 +146,18 @@ void decision_task(void *pvParameters)
             if ((navigation_entered != 0U) || (calibration_left != 0U))
             {
                 /* 比赛从起跑线前 1 m 内出发，所以"进入导航"就是这一趟的原点：
-                 * 当前位置记为 (0,0)，此刻车头方向记为 0 度。 */
+                 * 当前位置记为 (0,0)，此刻车头方向记为 0 度。跟踪进度也归零，
+                 * 这样按键重新发车不会沿用上一趟的终点锁存。 */
                 app_pose_reset(&pose_state);
+                app_nav_reset(&nav_state);
                 origin_pending = 1U;
             }
+
+            /* 暂停只由状态机决定；不在导航状态就一律不暂停（台架上仍照常
+             * 计算并上报指令）。 */
+            app_nav_set_paused(&nav_state,
+                (state.vehicle_mode == APP_VEHICLE_NAVIGATION) ?
+                state.nav_tracking_paused : 0U);
 
             /* 第一分支：还没定原点，拿到有效 yaw 就定下来，这一拍不积分 */
             if ((origin_pending != 0U) && (attitude_valid != 0U) &&

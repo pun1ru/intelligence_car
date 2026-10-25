@@ -151,6 +151,29 @@ void drv_io_display_pose_invalid(void)
     tft180_show_string(80, 144, "--");
 }
 
+void drv_io_display_status(const char *text)
+{
+    /* 屏幕宽 128 px、字体 8 px，一行正好 16 个字符 */
+    char line[17];
+    size_t index = 0U;
+
+    if (text != NULL)
+    {
+        while ((text[index] != '\0') && (index < 16U))
+        {
+            line[index] = text[index];
+            index++;
+        }
+    }
+    while (index < 16U)
+    {
+        line[index] = ' ';
+        index++;
+    }
+    line[16] = '\0';
+    tft180_show_string(0, 0, line);
+}
+
 void drv_io_buzzer_init(void)
 {
     gpio_init(B11, GPO, GPIO_LOW, GPO_PUSH_PULL);

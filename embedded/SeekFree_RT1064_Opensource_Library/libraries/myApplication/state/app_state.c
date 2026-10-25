@@ -23,10 +23,22 @@ static float clamp(float value, float limit)
     return value;
 }
 
-static uint8_t button_press_event(app_state_t *state, uint8_t index,
-                                  uint8_t pressed, uint32_t dt_ms)
+#define BUTTON_EVENT_PRESS   0x01U
+#define BUTTON_EVENT_RELEASE 0x02U
+#define BUTTON_EVENT_SHORT   0x04U
+#define BUTTON_EVENT_LONG    0x08U
+
+/* 按键去抖 + 短按/长按判定。
+ *   PRESS   刚稳定按下；
+ *   RELEASE 刚稳定松开；
+ *   SHORT   松开且没有触发过长按——短按动作在松开时生效；
+ *   LONG    按住达到 VEHICLE_BUTTON_LONG_PRESS_MS，只触发一次。
+ * 短按放在松开时判定，是为了让"按住 C13 一秒终止跟踪"不会先触发一次暂停。 */
+static uint8_t button_events(app_state_t *state, uint8_t index,
+                             uint8_t pressed, uint32_t dt_ms)
 {
     uint8_t raw = (pressed != 0U) ? 1U : 0U;
+    uint8_t events = 0U;
 
     if (raw != state->button_raw[index])
     {
@@ -42,9 +54,35 @@ static uint8_t button_press_event(app_state_t *state, uint8_t index,
         (state->button_stable[index] != raw))
     {
         state->button_stable[index] = raw;
-        return raw;
+        if (raw != 0U)
+        {
+            events |= BUTTON_EVENT_PRESS;
+            state->button_hold_ms[index] = 0U;
+            state->button_long_fired[index] = 0U;
+        }
+        else
+        {
+            events |= BUTTON_EVENT_RELEASE;
+            if (state->button_long_fired[index] == 0U)
+            {
+                events |= BUTTON_EVENT_SHORT;
+            }
+            state->button_hold_ms[index] = 0U;
+            state->button_long_fired[index] = 0U;
+        }
     }
-    return 0U;
+    else if (state->button_stable[index] != 0U)
+    {
+        state->button_hold_ms[index] = saturating_add(
+            state->button_hold_ms[index], dt_ms);
+        if ((state->button_long_fired[index] == 0U) &&
+            (state->button_hold_ms[index] >= VEHICLE_BUTTON_LONG_PRESS_MS))
+        {
+            state->button_long_fired[index] = 1U;
+            events |= BUTTON_EVENT_LONG;
+        }
+    }
+    return events;
 }
 
 static void enter_protection(app_state_t *state)
@@ -52,6 +90,7 @@ static void enter_protection(app_state_t *state)
     state->vehicle_mode = APP_VEHICLE_PROTECT;
     state->target_speed_m_s = 0.0f;
     state->target_yaw_deg = 0.0f;
+    state->nav_tracking_paused = 0U;
     state->balance_entry_kick_age_ms = 0U;
     state->balance_entry_kick_active = 0U;
 }
@@ -96,10 +135,15 @@ void app_state_step(app_state_t *state, const app_state_buttons_t *buttons,
                     uint8_t attitude_valid, float pitch_deg, uint32_t dt_ms,
                     const app_serial_command_t *command)
 {
-    uint8_t nav_pressed;
+    uint8_t nav_short;
+    uint8_t nav_long;
     uint8_t calibrate_pressed;
     uint8_t arm_pressed;
     uint8_t protect_pressed;
+    uint8_t nav_events;
+    uint8_t arm_events;
+    uint8_t protect_events;
+    uint8_t calibrate_events;
     uint8_t fallen;
     uint8_t can_arm;
     uint8_t support_can_arm;
@@ -115,6 +159,11 @@ void app_state_step(app_state_t *state, const app_state_buttons_t *buttons,
     state->pid_update_requested = 0U;
     state->gyro_bias_calibrate_requested = 0U;
     state->pose_reset_requested = 0U;
+    /* 暂停只对"正在导航"有意义；任何离开导航状态的路径都自动清掉 */
+    if (state->vehicle_mode != APP_VEHICLE_NAVIGATION)
+    {
+        state->nav_tracking_paused = 0U;
+    }
     if ((command != NULL) &&
         (command->type != SERIAL_COMMAND_HEARTBEAT) &&
         (command->type != SERIAL_COMMAND_STATE) &&
@@ -132,10 +181,15 @@ void app_state_step(app_state_t *state, const app_state_buttons_t *buttons,
         command = NULL;
     }
 
-    nav_pressed = button_press_event(state, 0U, buttons->c13_pressed, dt_ms);
-    arm_pressed = button_press_event(state, 1U, buttons->c14_pressed, dt_ms);
-    protect_pressed = button_press_event(state, 2U, buttons->c15_pressed, dt_ms);
-    calibrate_pressed = button_press_event(state, 3U, buttons->c12_pressed, dt_ms);
+    nav_events = button_events(state, 0U, buttons->c13_pressed, dt_ms);
+    arm_events = button_events(state, 1U, buttons->c14_pressed, dt_ms);
+    protect_events = button_events(state, 2U, buttons->c15_pressed, dt_ms);
+    calibrate_events = button_events(state, 3U, buttons->c12_pressed, dt_ms);
+    nav_short = ((nav_events & BUTTON_EVENT_SHORT) != 0U) ? 1U : 0U;
+    nav_long = ((nav_events & BUTTON_EVENT_LONG) != 0U) ? 1U : 0U;
+    arm_pressed = ((arm_events & BUTTON_EVENT_PRESS) != 0U) ? 1U : 0U;
+    protect_pressed = ((protect_events & BUTTON_EVENT_PRESS) != 0U) ? 1U : 0U;
+    calibrate_pressed = ((calibrate_events & BUTTON_EVENT_PRESS) != 0U) ? 1U : 0U;
 
     if (buttons->switches_on != 0U)
     {
@@ -144,7 +198,7 @@ void app_state_step(app_state_t *state, const app_state_buttons_t *buttons,
         enter_protection(state);
         state->target_yaw_deg = 0.0f;
         state->calibrate_requested = calibrate_pressed;
-        state->reset_ekf_requested = nav_pressed;
+        state->reset_ekf_requested = nav_short;
         return;
     }
     if (state->control_mode == APP_STATE_CALIBRATION)
@@ -300,18 +354,39 @@ void app_state_step(app_state_t *state, const app_state_buttons_t *buttons,
         return;
     }
 
-    if ((state->control_mode == APP_STATE_BUTTON_DEBUG) && (can_arm != 0U))
+    /* 按键控制导航流程：
+     *   C13 短按：平衡状态 → 进入导航并开始跟踪；导航中 → 暂停/恢复跟踪。
+     *   C13 长按：终止本次跟踪，回到平衡（不断电，平衡车不会摔倒）；
+     *             再次短按会以当前位置为新原点重新开始。
+     *   C13 在按钮模式和串口调试模式下都生效（上位机心跳不改变车辆状态），
+     *   同一拍收到的串口 STATE 命令仍可覆盖它；C14 只在按钮模式生效，
+     *   避免与上位机的运动命令互相打架。C15 始终是急停保护。 */
+    if ((nav_long != 0U) &&
+        (state->vehicle_mode == APP_VEHICLE_NAVIGATION))
     {
-        if (arm_pressed != 0U)
-        {
-            state->vehicle_mode = APP_VEHICLE_BALANCE;
-            state->target_speed_m_s = 0.0f;
-        }
-        else if (nav_pressed != 0U)
-        {
-            state->vehicle_mode = APP_VEHICLE_NAVIGATION;
-            state->target_speed_m_s = 0.0f;
-        }
+        state->vehicle_mode = APP_VEHICLE_BALANCE;
+        state->target_speed_m_s = 0.0f;
+        state->nav_tracking_paused = 0U;
+    }
+    else if ((nav_short != 0U) &&
+             (state->vehicle_mode == APP_VEHICLE_NAVIGATION))
+    {
+        state->nav_tracking_paused =
+            (state->nav_tracking_paused == 0U) ? 1U : 0U;
+        state->target_speed_m_s = 0.0f;
+    }
+    else if ((can_arm != 0U) && (nav_short != 0U))
+    {
+        state->vehicle_mode = APP_VEHICLE_NAVIGATION;
+        state->target_speed_m_s = 0.0f;
+        state->nav_tracking_paused = 0U;
+    }
+    if ((state->control_mode == APP_STATE_BUTTON_DEBUG) &&
+        (can_arm != 0U) && (arm_pressed != 0U))
+    {
+        state->vehicle_mode = APP_VEHICLE_BALANCE;
+        state->target_speed_m_s = 0.0f;
+        state->nav_tracking_paused = 0U;
     }
     if ((state->control_mode != APP_STATE_SERIAL_DEBUG) || (command == NULL))
     {
@@ -331,6 +406,7 @@ void app_state_step(app_state_t *state, const app_state_buttons_t *buttons,
             state->vehicle_mode = (command->value == SERIAL_STATE_BALANCE) ?
                 APP_VEHICLE_BALANCE : APP_VEHICLE_NAVIGATION;
             state->target_speed_m_s = 0.0f;
+            state->nav_tracking_paused = 0U;
         }
         else if ((support_can_arm != 0U) &&
                  (command->value == SERIAL_STATE_SUPPORT))

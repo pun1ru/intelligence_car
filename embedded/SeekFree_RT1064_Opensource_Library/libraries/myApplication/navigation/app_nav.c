@@ -90,6 +90,7 @@ void app_nav_init(app_nav_state_t *state)
     pure_pursuit_init(&state->pursuer);
     state->command = (app_nav_command_t){0};
     state->enabled = (NAV_TRACKING_ENABLE_DEFAULT != 0U) ? 1U : 0U;
+    state->paused = 0U;
     state->finished_latched = 0U;
     /* 起始按最高速估前视距离，起步时不会因为速度还是 0 而只看眼前一点点 */
     state->last_speed_m_s = state->config.speed_max_m_s;
@@ -108,6 +109,7 @@ void app_nav_set_enabled(app_nav_state_t *state, uint8_t enabled)
         /* 关闭时立刻失效并清掉跟车进度，下次使能从头开始 */
         state->command = (app_nav_command_t){0};
         pure_pursuit_init(&state->pursuer);
+        state->paused = 0U;
         state->finished_latched = 0U;
         state->last_speed_m_s = state->config.speed_max_m_s;
     }
@@ -118,12 +120,37 @@ uint8_t app_nav_enabled(const app_nav_state_t *state)
     return ((state != NULL) && (state->enabled != 0U)) ? 1U : 0U;
 }
 
+void app_nav_set_paused(app_nav_state_t *state, uint8_t paused)
+{
+    if (state == NULL)
+    {
+        return;
+    }
+
+    paused = (paused != 0U) ? 1U : 0U;
+    if (paused == state->paused)
+    {
+        return;
+    }
+    state->paused = paused;
+    /* 暂停与恢复都先把指令清掉：恢复后的第一拍从 0 开始加速，
+     * 不会把暂停前的速度目标直接甩给速度环。 */
+    state->command = (app_nav_command_t){0};
+    state->last_speed_m_s = 0.0f;
+}
+
+uint8_t app_nav_paused(const app_nav_state_t *state)
+{
+    return ((state != NULL) && (state->paused != 0U)) ? 1U : 0U;
+}
+
 void app_nav_reset(app_nav_state_t *state)
 {
     if (state != NULL)
     {
         pure_pursuit_init(&state->pursuer);
         state->command = (app_nav_command_t){0};
+        state->paused = 0U;
         state->finished_latched = 0U;
         state->last_speed_m_s = state->config.speed_max_m_s;
     }
@@ -148,6 +175,13 @@ void app_nav_step(app_nav_state_t *state, const app_pose_t *pose, float dt_s)
 
     if (state->enabled == 0U)
     {
+        return;
+    }
+    if (state->paused != 0U)
+    {
+        /* 暂停：不产生任何指令，但保留 pursuer 的进度。速度状态归零，
+         * 恢复后按加速度限幅重新加速。 */
+        state->last_speed_m_s = 0.0f;
         return;
     }
     if ((pose == NULL) || (pose->valid == 0U))

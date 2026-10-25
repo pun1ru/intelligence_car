@@ -63,7 +63,7 @@ typedef struct
 typedef struct
 {
     uint8_t valid;          /* SERIAL_POSE_VALID_* 位：bit0 位姿可信、bit1 在导航中、
-                             * bit2 路径跟踪正在输出有效指令 */
+                             * bit2 路径跟踪正在输出有效指令、bit3 跟踪已暂停 */
     float x_m;              /* 相对原点前后位移，+X 向前，m */
     float y_m;              /* 相对原点左右位移，+Y 向左，m */
     float heading_deg;      /* 相对原点航向偏角，deg */

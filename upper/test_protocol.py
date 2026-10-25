@@ -3,7 +3,8 @@ import unittest
 
 from protocol import (
     BALANCE, FEEDFORWARD, MOTION, NAV_POSE_LENGTH, NAV_POSE_TYPE, PID_BASE,
-    POSE_VALID_DATA, POSE_VALID_NAVIGATION, POSE_VALID_TRACKING, STATE,
+    POSE_VALID_DATA, POSE_VALID_NAVIGATION, POSE_VALID_PAUSED,
+    POSE_VALID_TRACKING, STATE,
     STEERING_FEEDFORWARD,
     SUPPORT, TELEMETRY_LENGTH, NavPoseTelemetry, SequenceTracker, TelemetryParser,
     command_frame, crc16, decode_nav_pose, decode_telemetry, feedforward_frame,
@@ -99,12 +100,25 @@ class ProtocolTest(unittest.TestCase):
         self.assertEqual(decoded.path_length_m, 2.345)
         self.assertEqual(decoded.yaw_rate_rad_s, -0.125)
         self.assertTrue(decoded.nav_active)
+        self.assertFalse(decoded.nav_paused)
         self.assertEqual(decoded.nav_target_speed_m_s, 0.45)
         self.assertEqual(decoded.nav_target_yaw_deg, -12.34)
         self.assertEqual(decoded.nav_cross_track_m, -0.08)
         self.assertEqual(decoded.nav_target_index, 3)
         self.assertEqual(decoded.valid, POSE_VALID_DATA | POSE_VALID_NAVIGATION
                          | POSE_VALID_TRACKING)
+
+        # 暂停位（bit3）：跟踪指令已清 0，但车辆仍在导航状态
+        paused = bytearray(sample_pose_frame())
+        paused[5] = (POSE_VALID_DATA | POSE_VALID_NAVIGATION
+                     | POSE_VALID_PAUSED)
+        struct.pack_into("<H", paused, 23, crc16(paused[:23]))
+        decoded_paused = decode_nav_pose(bytes(paused))
+        self.assertTrue(decoded_paused.nav_paused)
+        self.assertFalse(decoded_paused.nav_active)
+        self.assertEqual(decoded_paused.valid,
+                         POSE_VALID_DATA | POSE_VALID_NAVIGATION
+                         | POSE_VALID_PAUSED)
 
         # 车端是把三种帧连着发出来的，所以解析器必须能在一段字节流里按类型
         # 各自切帧——这是实际链路上最容易出错的地方。
@@ -132,6 +146,7 @@ class ProtocolTest(unittest.TestCase):
         self.assertEqual(decoded.path_length_m, 2.345)
         self.assertEqual(decoded.yaw_rate_rad_s, -0.125)
         self.assertTrue(decoded.nav_active)
+        self.assertFalse(decoded.nav_paused)
         self.assertEqual(decoded.nav_target_speed_m_s, 0.45)
         self.assertEqual(decoded.nav_target_yaw_deg, -12.34)
         self.assertEqual(decoded.nav_cross_track_m, -0.08)

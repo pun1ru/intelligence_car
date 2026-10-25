@@ -191,51 +191,51 @@ static void test_motor_probe(void)
 
     test_c14_pressed = 1U;
     test_c15_pressed = 1U;
-    app_control_step(NULL, NULL);
-    app_control_step(NULL, NULL);
+    app_control_step(NULL, NULL, NULL);
+    app_control_step(NULL, NULL, NULL);
     assert(applied_left == 0 && applied_right == 0);
 
     test_switches_on = 1U;
     test_c14_pressed = 0U;
-    app_control_step(NULL, NULL);
-    app_control_step(NULL, NULL);
+    app_control_step(NULL, NULL, NULL);
+    app_control_step(NULL, NULL, NULL);
     starting_duty = applied_left;
     assert(starting_duty > 0U && starting_duty <= MOTOR_TEST_MAX_PWM_DUTY);
     assert(applied_right == 0);
 
     test_left_delta = 116;
-    app_control_step(NULL, NULL);
-    app_control_step(NULL, NULL);
+    app_control_step(NULL, NULL, NULL);
+    app_control_step(NULL, NULL, NULL);
     assert(applied_left < starting_duty);
     assert(applied_right == 0);
 
     test_c15_pressed = 0U;
     test_c14_pressed = 1U;
-    app_control_step(NULL, NULL);
-    app_control_step(NULL, NULL);
+    app_control_step(NULL, NULL, NULL);
+    app_control_step(NULL, NULL, NULL);
     assert(applied_left == 0 && applied_right > 0);
     assert(applied_right <= MOTOR_TEST_MAX_PWM_DUTY);
 
     test_right_delta = -116;
-    app_control_step(NULL, NULL);
-    app_control_step(NULL, NULL);
+    app_control_step(NULL, NULL, NULL);
+    app_control_step(NULL, NULL, NULL);
     assert(applied_right < starting_duty);
 
     test_c15_pressed = 1U;
-    app_control_step(NULL, NULL);
-    app_control_step(NULL, NULL);
+    app_control_step(NULL, NULL, NULL);
+    app_control_step(NULL, NULL, NULL);
     assert(applied_left > 0 && applied_right > 0);
     test_c14_pressed = 0U;
     test_c15_pressed = 0U;
-    app_control_step(NULL, NULL);
+    app_control_step(NULL, NULL, NULL);
     assert(applied_left == 0 && applied_right == 0);
 
     test_c15_pressed = 1U;
-    app_control_step(NULL, NULL);
-    app_control_step(NULL, NULL);
+    app_control_step(NULL, NULL, NULL);
+    app_control_step(NULL, NULL, NULL);
     assert(applied_left == starting_duty && applied_right == 0);
     test_switches_on = 0U;
-    app_control_step(NULL, NULL);
+    app_control_step(NULL, NULL, NULL);
     assert(applied_left == 0 && applied_right == 0);
 }
 
@@ -247,47 +247,47 @@ static void test_angle_control_protection(void)
     state.control_mode = APP_STATE_BUTTON_DEBUG;
     state.vehicle_mode = APP_VEHICLE_BALANCE;
     attitude.pitch = BALANCE_UPRIGHT_PITCH_DEG;
-    assert(app_control_step(&state, &attitude) == 0U);
+    assert(app_control_step(&state, &attitude, NULL) == 0U);
     assert(applied_left == 600 && applied_right == 600);
 
     attitude.pitch = BALANCE_ANGLE_TARGET_PITCH_DEG;
-    assert(app_control_step(&state, &attitude) == 0U);
+    assert(app_control_step(&state, &attitude, NULL) == 0U);
     assert(applied_left == 0 && applied_right == 0);
 
     attitude.pitch = BALANCE_UPRIGHT_PITCH_DEG + 1.0f;
-    assert(app_control_step(&state, &attitude) == 0U);
+    assert(app_control_step(&state, &attitude, NULL) == 0U);
     assert(applied_left == 900 && applied_right == 900);
 
     attitude.pitch = BALANCE_UPRIGHT_PITCH_DEG - 1.0f;
-    assert(app_control_step(&state, &attitude) == 0U);
+    assert(app_control_step(&state, &attitude, NULL) == 0U);
     assert(applied_left == 300 && applied_right == 300);
 
     attitude.pitch = BALANCE_UPRIGHT_PITCH_DEG;
     attitude.pitch_rate_dps = 10.0f;
-    assert(app_control_step(&state, &attitude) == 0U);
+    assert(app_control_step(&state, &attitude, NULL) == 0U);
     assert(applied_left == 680 && applied_right == 680);
     attitude.pitch_rate_dps = 0.0f;
 
     attitude.pitch = BALANCE_UPRIGHT_PITCH_DEG + 46.0f;
-    assert(app_control_step(&state, &attitude) == 1U);
+    assert(app_control_step(&state, &attitude, NULL) == 1U);
     assert(applied_left == 0 && applied_right == 0);
 
     attitude.pitch = BALANCE_UPRIGHT_PITCH_DEG;
-    assert(app_control_step(&state, &attitude) == 1U);
+    assert(app_control_step(&state, &attitude, NULL) == 1U);
     assert(applied_left == 0 && applied_right == 0);
 
     state.vehicle_mode = APP_VEHICLE_PROTECT;
-    assert(app_control_step(&state, &attitude) == 0U);
+    assert(app_control_step(&state, &attitude, NULL) == 0U);
     assert(applied_left == 0 && applied_right == 0);
 
     state.vehicle_mode = APP_VEHICLE_BALANCE;
     attitude.pitch = BALANCE_UPRIGHT_PITCH_DEG + 1.0f;
-    assert(app_control_step(&state, &attitude) == 0U);
+    assert(app_control_step(&state, &attitude, NULL) == 0U);
     assert(applied_left == 900 && applied_right == 900);
-    assert(app_control_step(&state, NULL) == 1U);
+    assert(app_control_step(&state, NULL, NULL) == 1U);
     assert(applied_left == 0 && applied_right == 0);
     state.vehicle_mode = APP_VEHICLE_PROTECT;
-    assert(app_control_step(&state, &attitude) == 0U);
+    assert(app_control_step(&state, &attitude, NULL) == 0U);
 }
 
 static void test_speed_feedback(void)
@@ -299,19 +299,19 @@ static void test_speed_feedback(void)
     state.control_mode = APP_STATE_BUTTON_DEBUG;
     state.vehicle_mode = APP_VEHICLE_PROTECT;
     attitude.pitch = BALANCE_ANGLE_TARGET_PITCH_DEG;
-    assert(app_control_step(&state, &attitude) == 0U);
+    assert(app_control_step(&state, &attitude, NULL) == 0U);
 
     state.vehicle_mode = APP_VEHICLE_BALANCE;
     for (index = 0U; index < 8U; index++)
     {
         test_left_delta = 116;
         test_right_delta = -116;
-        assert(app_control_step(&state, &attitude) == 0U);
+        assert(app_control_step(&state, &attitude, NULL) == 0U);
     }
     assert(applied_left > 0 && applied_right > 0);
 
     state.vehicle_mode = APP_VEHICLE_PROTECT;
-    assert(app_control_step(&state, &attitude) == 0U);
+    assert(app_control_step(&state, &attitude, NULL) == 0U);
     assert(applied_left == 0 && applied_right == 0);
 
     state.vehicle_mode = APP_VEHICLE_BALANCE;
@@ -319,18 +319,18 @@ static void test_speed_feedback(void)
     {
         test_left_delta = -116;
         test_right_delta = 116;
-        assert(app_control_step(&state, &attitude) == 0U);
+        assert(app_control_step(&state, &attitude, NULL) == 0U);
     }
     assert(applied_left < 0 && applied_right < 0);
 
     state.vehicle_mode = APP_VEHICLE_PROTECT;
-    assert(app_control_step(&state, &attitude) == 0U);
+    assert(app_control_step(&state, &attitude, NULL) == 0U);
     state.vehicle_mode = APP_VEHICLE_BALANCE;
     state.control_mode = APP_STATE_SERIAL_DEBUG;
     state.target_speed_m_s = 0.5f;
     for (index = 0U; index < 8U; index++)
     {
-        assert(app_control_step(&state, &attitude) == 0U);
+        assert(app_control_step(&state, &attitude, NULL) == 0U);
     }
     assert(applied_left < 0 && applied_right < 0);
 }
@@ -500,9 +500,14 @@ static void test_state_and_serial(void)
     assert(state.target_speed_m_s == 0.0f);
     assert(state.target_yaw_deg == 0.0f);
 
+    /* C13 短按在松开时生效，避免"长按退出"先触发一次暂停 */
     buttons.c13_pressed = 1U;
     step_buttons(&state, &buttons, 0.0f, 4U);
+    assert(state.vehicle_mode == APP_VEHICLE_PROTECT);
+    buttons.c13_pressed = 0U;
+    step_buttons(&state, &buttons, 0.0f, 4U);
     assert(state.vehicle_mode == APP_VEHICLE_NAVIGATION);
+    assert(state.nav_tracking_paused == 0U);
     assert(app_state_balance_enabled(&state) == 1U);
     app_state_force_protection(&state);
     assert(state.vehicle_mode == APP_VEHICLE_PROTECT);
@@ -557,6 +562,8 @@ static void test_calibration_switches(void)
     assert(state.calibrate_requested == 0U);
     buttons.c13_pressed = 1U;
     step_buttons(&state, &buttons, 0.0f, 4U);
+    buttons.c13_pressed = 0U;
+    step_buttons(&state, &buttons, 0.0f, 4U);
     assert(state.reset_ekf_requested == 1U);
     assert(state.vehicle_mode == APP_VEHICLE_PROTECT);
     assert(parse_frame2(&parser, SERIAL_COMMAND_MOTION, 250U,
@@ -604,6 +611,60 @@ static void test_support_auto_entry(void)
     assert(state.vehicle_mode == APP_VEHICLE_SUPPORT);
 }
 
+static void test_navigation_button_flow(void)
+{
+    app_state_t state;
+    app_state_buttons_t buttons = {0};
+    uint32_t index;
+    uint32_t long_steps =
+        VEHICLE_BUTTON_LONG_PRESS_MS / STATE_TASK_PERIOD_MS + 5U;
+
+    buttons.switches_off = 1U;
+    app_state_init(&state);
+
+    /* C14 起立 */
+    buttons.c14_pressed = 1U;
+    step_buttons(&state, &buttons, 0.0f, 4U);
+    assert(state.vehicle_mode == APP_VEHICLE_BALANCE);
+    buttons.c14_pressed = 0U;
+    step_buttons(&state, &buttons, 0.0f, 4U);
+
+    /* C13 短按（松开时生效）进入导航，未暂停 */
+    buttons.c13_pressed = 1U;
+    step_buttons(&state, &buttons, 0.0f, 4U);
+    buttons.c13_pressed = 0U;
+    step_buttons(&state, &buttons, 0.0f, 4U);
+    assert(state.vehicle_mode == APP_VEHICLE_NAVIGATION);
+    assert(state.nav_tracking_paused == 0U);
+
+    /* 再短按：暂停；再短按：恢复。导航状态不变 */
+    buttons.c13_pressed = 1U;
+    step_buttons(&state, &buttons, 0.0f, 4U);
+    buttons.c13_pressed = 0U;
+    step_buttons(&state, &buttons, 0.0f, 4U);
+    assert(state.vehicle_mode == APP_VEHICLE_NAVIGATION);
+    assert(state.nav_tracking_paused == 1U);
+
+    buttons.c13_pressed = 1U;
+    step_buttons(&state, &buttons, 0.0f, 4U);
+    buttons.c13_pressed = 0U;
+    step_buttons(&state, &buttons, 0.0f, 4U);
+    assert(state.vehicle_mode == APP_VEHICLE_NAVIGATION);
+    assert(state.nav_tracking_paused == 0U);
+
+    /* 长按 >= 1 s：终止跟踪回到平衡；松手不再触发短按 */
+    buttons.c13_pressed = 1U;
+    for (index = 0U; index < long_steps; index++)
+    {
+        step_buttons(&state, &buttons, 0.0f, 1U);
+    }
+    assert(state.vehicle_mode == APP_VEHICLE_BALANCE);
+    assert(state.nav_tracking_paused == 0U);
+    buttons.c13_pressed = 0U;
+    step_buttons(&state, &buttons, 0.0f, 4U);
+    assert(state.vehicle_mode == APP_VEHICLE_BALANCE);
+}
+
 int main(void)
 {
     app_serial_telemetry_t telemetry = {0};
@@ -628,6 +689,7 @@ int main(void)
     test_speed_feedback();
     test_balance();
     test_state_and_serial();
+    test_navigation_button_flow();
     test_calibration_switches();
     test_support_auto_entry();
     puts("control_state_test passed");

@@ -24,6 +24,9 @@ void drv_io_display_wheels(float left_omega_rad_s, float left_speed_m_s,
                            float right_omega_rad_s, float right_speed_m_s);
 void drv_io_display_pose(float x_m, float y_m);
 void drv_io_display_pose_invalid(void);
+/* 顶行状态文字（最多 16 个 8x16 字符）。内部补空格到定宽，
+ * 避免新文字比旧文字短时留下残影。 */
+void drv_io_display_status(const char *text);
 void drv_io_buzzer_init(void);
 void drv_io_buzzer_set(uint8_t active);
 void drv_io_delay_ms(uint32_t delay_ms);

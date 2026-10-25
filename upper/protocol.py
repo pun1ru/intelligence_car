@@ -53,6 +53,8 @@ POSE_VALID_DATA = 1
 POSE_VALID_NAVIGATION = 2
 # bit2：本帧带了有效的路径跟踪指令
 POSE_VALID_TRACKING = 4
+# bit3：导航中但跟踪被按键暂停（此时 bit2 为 0）
+POSE_VALID_PAUSED = 8
 
 
 def pid_frame(controller: int, gain: int, value: float) -> bytes:
@@ -179,6 +181,7 @@ class NavPoseTelemetry:
     path_length_m: float   # 累计行程，用来单独核对里程标定
     yaw_rate_rad_s: float  # 编码器推算角速度，可与遥测帧的 IMU yaw 速率对比
     nav_active: bool       # bit2 为 1 时，下面四项才是当前有效的跟踪指令
+    nav_paused: bool       # bit3：导航中但跟踪被按键暂停（C13 短按）
     nav_target_speed_m_s: float  # 路径跟踪的目标速度
     nav_target_yaw_deg: float    # 路径跟踪的目标航向（IMU 坐标系）
     nav_cross_track_m: float     # 到路径的横向偏差，正=在路径左侧
@@ -246,6 +249,7 @@ def decode_nav_pose(frame: bytes) -> NavPoseTelemetry:
         x_m=x_mm / 1000, y_m=y_mm / 1000, heading_deg=heading / 100,
         path_length_m=path_mm / 1000, yaw_rate_rad_s=yaw_rate / 1000,
         nav_active=bool(frame[5] & POSE_VALID_TRACKING),
+        nav_paused=bool(frame[5] & POSE_VALID_PAUSED),
         nav_target_speed_m_s=nav_speed / 1000,
         nav_target_yaw_deg=nav_yaw / 100,
         nav_cross_track_m=nav_cross / 1000,

@@ -34,6 +34,9 @@ typedef struct
     pure_pursuit_config_t config;
     app_nav_command_t command;
     uint8_t enabled;
+    /* 暂停：指令置 0（控制环回退到原地平衡），但保留跟车进度。
+     * 由 decision_task 按状态机里的 nav_tracking_paused 设置。 */
+    uint8_t paused;
     /* 终点锁存：一旦判定跑完就一直保持"跑完"，直到 app_nav_reset。
      * 否则车冲过终点后离最后一点变远，判定又变回"没到"，车会掉头回去追，
      * 表现为冲过终点后原地打转。 */
@@ -49,6 +52,11 @@ void app_nav_init(app_nav_state_t *state);
 /* 运行期开关，供上位机调试用。关闭时立刻把 active 清 0。 */
 void app_nav_set_enabled(app_nav_state_t *state, uint8_t enabled);
 uint8_t app_nav_enabled(const app_nav_state_t *state);
+
+/* 暂停/恢复跟踪。暂停时指令清 0、速度限幅状态归零，但保留
+ * pure_pursuit 的跟车进度；恢复后从当前位姿继续，不会跳回起点。 */
+void app_nav_set_paused(app_nav_state_t *state, uint8_t paused);
+uint8_t app_nav_paused(const app_nav_state_t *state);
 
 /* 换路径、重新发车时调用，让前视点从头开始。 */
 void app_nav_reset(app_nav_state_t *state);

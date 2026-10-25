@@ -20,7 +20,7 @@
  *
  * 带宽预算（必须留在 700 B/s 以内，否则又会 timeout/丢帧）：
  *   遥测  8.33 Hz × 52 B = 433 B/s （120 ms；姿态与轮速，画曲线用）
- *   位姿  8.33 Hz × 25 B = 208 B/s （120 ms；轨迹图，点距 0.6 m/s 时约 7 cm）
+ *   位姿  8.33 Hz × 25 B = 208 B/s （120 ms；轨迹图，0.6 m/s 时点距约 7 cm）
  *   校准   1 Hz   × 24 B =  24 B/s （只在 20 s 校准期间有用）
  *                    合计 ≈ 665 B/s
  * 说明：位姿从 5 Hz 提到 8.33 Hz、遥测从 10 Hz 降到 8.33 Hz，是为了在不突破
@@ -131,6 +131,9 @@
 #define CONTROL_PID_D_FILTER_ALPHA   0.6f
 
 #define VEHICLE_BUTTON_DEBOUNCE_MS   30U
+/* 长按判定时间。C13 长按用于终止路径跟踪（回到平衡）；短按动作在
+ * 松开时判定，所以按住超过这个时间不会先触发一次短按动作。 */
+#define VEHICLE_BUTTON_LONG_PRESS_MS 1000U
 #define VEHICLE_BUTTON_CALIBRATE_PIN C12
 #define VEHICLE_BUTTON_NAV_PIN       C13
 #define VEHICLE_BUTTON_ARM_PIN       C14
@@ -186,20 +189,21 @@
  * 演进：sqrt 曲线（v≤sqrt(2×0.6×d)）在最后 10 cm 仍允许 0.35 m/s，0.60 m/s 实车
  * 冲了出去；改成线性 1.0/s 后仍然冲——查下来是**硬件**限制：平衡车靠后仰产生
  * 减速度，底部有块板子挡住了倾角，实际可用减速度远小于 0.6 m/s²。
- * 所以这里按"能刹多慢"重新取值：0.6/s 对应最大 0.36 m/s²（0.6 m/s 时），
- * 减速度需求减半，0.60 m/s 时从 1.0 m 外就开始收油（正好是末段直线的起点），
- * 到终点前 10 cm 只剩 0.06 m/s。
+ * 所以这里按"能刹多慢"重新取值：0.6/s 对应最大 0.36 m/s²（0.6 m/s 时）；
+ * 现在速度上限 0.40 m/s，从约 0.67 m 外开始收油，到终点前 10 cm 只剩 0.06 m/s。
  * 若实车仍停不住（说明可用减速度还更小），把这个值降到 0.45；
  * 若停车过早起、末段太慢，再往 0.8 试。一次只动这一个数。 */
 #define NAV_TRACKING_END_STOP_GAIN_PER_S 0.60f
 /* 判断"已冲过终点"的余量：沿最后一段方向越过终点超过这个距离，就直接
  * 锁存为"已跑完"并停车，避免又掉头回去追终点（实车打转就是这么来的）。 */
 #define NAV_TRACKING_PAST_END_M      0.03f
-/* 速度上限演进：0.20（功能验证）→ 0.40（导航层确认）→ 0.60（2026-10-19 试探）。
- * 弯里按曲率自动降速：曲率半径 0.4 m 时目标速度 = 上限 × (0.4/0.5)，
- * 即 0.60 时弯里约 0.48 m/s，直道才是 0.60。上限受 BALANCE_SPEED_TARGET_MAX_MPS
- * （1.0）约束。若弯里开始甩/抖，先考虑把 NAV_TRACKING_SLOW_RADIUS_M 调到 0.75
- * （弯里降回约 0.32），而不是直接降直道速度。 */
+/* 速度上限演进：0.20（功能验证）→ 0.40（导航层确认）→ 0.60（2026-10-19 试探）
+ * → 0.40（2026-10-24 新测试路径按 0.40 跑）→ 0.60（2026-10-24 回到 0.60 测试）。
+ * 0.60 m/s 时前视距离 = 0.55 × 0.6 = 0.33 m，被上限 0.30 m 截住。
+ * 弯里按曲率自动降速：目标速度 = 上限 × (R / SLOW_RADIUS)；R=0.5、慢速半径
+ * 0.50 时不降速；若把慢速半径调到 0.75，弯里为目标速度的 2/3（约 0.40 m/s）。
+ * 上限受 BALANCE_SPEED_TARGET_MAX_MPS（1.0）约束。若弯里开始甩/抖，先考虑调
+ * NAV_TRACKING_SLOW_RADIUS_M，而不是直接降直道速度。 */
 #define NAV_TRACKING_SPEED_MAX_M_S   0.60f
 #define NAV_TRACKING_SPEED_MIN_M_S   0.15f
 #define NAV_TRACKING_SLOW_RADIUS_M   0.50f
@@ -279,6 +283,7 @@
 #define SERIAL_POSE_VALID_DATA       0x01U  /* 位姿已定原点并成功积分，数值可信 */
 #define SERIAL_POSE_VALID_NAVIGATION 0x02U  /* 发送时刻车辆处于导航状态 */
 #define SERIAL_POSE_VALID_TRACKING   0x04U  /* 路径跟踪正在输出有效指令 */
+#define SERIAL_POSE_VALID_PAUSED     0x08U  /* 导航中但跟踪已暂停（C13 短按） */
 /* 位姿帧里导航指令字段的缩放：速度 0.001 m/s、横向偏差 0.001 m，
  * 目标航向复用 SERIAL_ANGLE_UNITS_PER_DEG（0.01 deg）。 */
 #define SERIAL_POSE_NAV_SPEED_UNITS_PER_MPS 1000.0f

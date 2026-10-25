@@ -225,6 +225,7 @@ uint8_t app_control_step(const app_state_t *state,
     uint8_t right_pressed;
     /* 只有"正处于导航状态 + 收到有效跟踪指令"才让领航员接管，其余情况一律回到
      * 状态机的目标值（导航状态下默认是 0，也就是原地平衡，不会乱跑）。 */
+    uint8_t navigating = 0U;
     uint8_t nav_used = 0U;
     float effective_speed_m_s;
     float effective_yaw_deg;
@@ -372,18 +373,20 @@ uint8_t app_control_step(const app_state_t *state,
 
     /* NAV_TRACKING_DRIVE_ENABLE 为 0 时只算不动：指令照常发布给上位机看，
      * 但控制环不用它，车保持原地平衡（见 general_define.h 的说明）。 */
+    navigating = (state->vehicle_mode == APP_VEHICLE_NAVIGATION) ? 1U : 0U;
     nav_used = ((NAV_TRACKING_DRIVE_ENABLE != 0U) && (nav != NULL) &&
-                (nav->active != 0U) &&
-                (state->vehicle_mode == APP_VEHICLE_NAVIGATION)) ? 1U : 0U;
+                (nav->active != 0U) && (navigating != 0U)) ? 1U : 0U;
     effective_speed_m_s = (nav_used != 0U) ? nav->target_speed_m_s :
                           state->target_speed_m_s;
     effective_yaw_deg = (nav_used != 0U) ? nav->target_yaw_deg :
                         state->target_yaw_deg;
-    /* 跟路线时必须开转向环，否则目标航向根本没人执行；支撑状态永远不开 */
+    /* 跟路线时必须开转向环，否则目标航向根本没人执行。导航状态下没有有效
+     * 指令（按键暂停、位姿失效、路径为空、只算不动）也关掉转向环，避免车
+     * 朝状态机里过期的 yaw 目标缓慢转向；支撑状态永远不开。 */
     app_balance_set_steering_enabled(&angle_control,
         (nav_used != 0U) ? 1U :
-        ((state->vehicle_mode == APP_VEHICLE_SUPPORT) ?
-         0U : state->steering_enabled));
+        (((state->vehicle_mode == APP_VEHICLE_SUPPORT) ||
+          (navigating != 0U)) ? 0U : state->steering_enabled));
     app_balance_step(&angle_control, 1U, effective_speed_m_s,
                      attitude->pitch, attitude->pitch_rate_dps,
                      speed_left_m_s, speed_right_m_s,

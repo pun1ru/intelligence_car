@@ -39,6 +39,12 @@ typedef struct
     uint32_t button_age_ms[4];
     uint8_t button_raw[4];
     uint8_t button_stable[4];
+    /* 按住时长与"长按已触发"标志（按索引与 button_* 对应） */
+    uint32_t button_hold_ms[4];
+    uint8_t button_long_fired[4];
+    /* 导航状态下路径跟踪是否暂停：C13 短按切换。暂停时车原地平衡、
+     * 跟踪进度保留；离开导航状态自动清零。 */
+    uint8_t nav_tracking_paused;
     uint8_t calibrate_requested;
     uint8_t reset_ekf_requested;
     uint8_t pid_update_requested;
