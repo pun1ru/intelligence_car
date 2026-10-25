@@ -78,10 +78,12 @@ TRAJECTORY_MAX_YAW_STEP_DEG = 45.0
 TRAJECTORY_MAX_SPEED_M_S = 2.0
 # 画图限流：5 Hz 足够看曲线，又能让 poll() 及时读串口（见 display()）
 DRAW_PERIOD_S = 0.2
-TIMEOUT_NOTICE = "Telemetry timeout; protection requested."
+# 遥测超时只提示，不再自动下发 PROTECT：导航任务不依赖上位机，
+# 上位机卡顿、关闭或从未连接都不应让车停车（平衡车保护=断电=摔倒）。
+TIMEOUT_NOTICE = "Telemetry timeout; vehicle keeps running (no auto-protect)."
 # 显示在窗口标题里。桌面上存在多份仓库副本，靠这个标记一眼看出窗口跑的是哪份
 # 代码：标题里没有这个标记，就说明打开的是旧副本或改动前的旧进程。
-UI_VERSION = "v15-navbuttons"
+UI_VERSION = "v16-autonav"
 MODES = ("Button", "Serial", "Calibration")
 STATES = ("Protect", "Balance", "Navigation", "Support")
 CHARTS = (
@@ -114,7 +116,8 @@ class Console(tk.Tk):
         self.last_frame_at = 0.0
         self.last_heartbeat_at = 0.0
         self.sequence = SequenceTracker()
-        self.last_protect_at = 0.0
+        # 车端当前是否在导航：导航是自主任务，断开上位机时不要再下发 PROTECT
+        self.navigation_active = False
         # 遥测帧到达间隔，用来区分"车端发得慢"和"链路丢包"：
         # 间隔变大但 lost 不涨 = 车端没按时发；lost 跟着涨 = 链路丢帧。
         self.periods: deque[float] = deque(maxlen=50)
@@ -505,8 +508,8 @@ class Console(tk.Tk):
         self.timeout_notice_shown = False
         self.last_frame_at = 0.0
         self.last_heartbeat_at = 0.0
-        self.last_protect_at = 0.0
         self.latest_frame = None
+        self.navigation_active = False
         self._stop_nav_log("reconnect")
         self.nav_log_status.set("Nav log: idle")
         self.reset_history()
@@ -519,14 +522,18 @@ class Console(tk.Tk):
         self.pressed_keys.clear()
         if self.port is not None:
             try:
-                self.port.write(command_frame(STATE, PROTECT))
+                # 只在非导航状态下发 PROTECT。导航是自主任务，关掉上位机
+                # 不能把正在跑的车停掉（平衡车保护=断电=摔倒）。
+                if not self.navigation_active:
+                    self.port.write(command_frame(STATE, PROTECT))
             except serial.SerialException:
                 pass
             self.port.close()
             self.port = None
         self.connect_button.configure(text="Connect")
         self.status.set("Disconnected")
-        self.notice.set("Disconnected; vehicle was requested to protect.")
+        self.notice.set("Disconnected; vehicle keeps running." if self.navigation_active
+                        else "Disconnected.")
 
     def send(self, command: int, value: int = 0, value2: int = 0) -> None:
         if self.port is None:
@@ -706,6 +713,9 @@ class Console(tk.Tk):
         self.metrics["state"].set(
             STATES[frame.vehicle_mode] if frame.valid & VALID_STATE and
             frame.vehicle_mode < len(STATES) else "--")
+        if frame.valid & VALID_STATE:
+            # 记录车辆是否在导航：断开上位机时据此决定要不要发 PROTECT
+            self.navigation_active = frame.vehicle_mode == NAVIGATION
         if frame.valid & VALID_LIFT:
             lift_status = "AIRBORNE/ABNORMAL"
         elif frame.valid & VALID_MOTION:
@@ -831,6 +841,10 @@ class Console(tk.Tk):
         超时），此时显示 "--" 并且不往轨迹里加点，避免画出一条假的线。
         """
         self.latest_pose = frame
+        # 位姿帧的 bit1 表示"发送这一帧时车辆处于导航"，比遥测更及时
+        # （遥测 8.33 Hz、位姿 8.33 Hz，两路互补）。
+        if frame.valid & POSE_VALID_DATA:
+            self.navigation_active = bool(frame.valid & POSE_VALID_NAVIGATION)
         # 位姿帧也写一行；即使 pose_valid=0 也保留，摔倒瞬间的无效帧同样是线索。
         if self.nav_log.active:
             try:
@@ -1078,10 +1092,7 @@ class Console(tk.Tk):
                     else:
                         self.display(frame)
                     self.last_frame_at = now
-                if (self.last_frame_at > 0 and now - self.last_frame_at > STALE_S and
-                        now - self.last_protect_at >= HEARTBEAT_MS / 1000.0):
-                    self.port.write(command_frame(STATE, PROTECT))
-                    self.last_protect_at = now
+                if (self.last_frame_at > 0 and now - self.last_frame_at > STALE_S):
                     if not self.timeout_notice_shown:
                         self.notice.set(TIMEOUT_NOTICE)
                         self.timeout_notice_shown = True

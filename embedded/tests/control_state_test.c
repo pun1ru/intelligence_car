@@ -1,4 +1,4 @@
-#include <assert.h>
+﻿#include <assert.h>
 #include <math.h>
 #include <stddef.h>
 #include <stdint.h>
@@ -665,6 +665,47 @@ static void test_navigation_button_flow(void)
     assert(state.vehicle_mode == APP_VEHICLE_BALANCE);
 }
 
+/* 导航不依赖上位机：串口从 SERIAL_DEBUG 超时后只切回按键模式，不许进保护。
+ * 正式比赛禁用无线，上位机卡顿/关闭/从未连接都不能让车停车（平衡车保护=断电）。 */
+static void test_navigation_survives_serial_timeout(void)
+{
+    app_state_t state;
+    app_state_buttons_t buttons = {0};
+    app_serial_parser_t parser;
+    app_serial_command_t command;
+
+    buttons.switches_off = 1U;
+    app_state_init(&state);
+    app_serial_parser_reset(&parser);
+
+    /* C14 起立 */
+    buttons.c14_pressed = 1U;
+    step_buttons(&state, &buttons, 0.0f, 4U);
+    assert(state.vehicle_mode == APP_VEHICLE_BALANCE);
+    buttons.c14_pressed = 0U;
+    step_buttons(&state, &buttons, 0.0f, 4U);
+
+    /* C13 短按进入导航 */
+    buttons.c13_pressed = 1U;
+    step_buttons(&state, &buttons, 0.0f, 4U);
+    buttons.c13_pressed = 0U;
+    step_buttons(&state, &buttons, 0.0f, 4U);
+    assert(state.vehicle_mode == APP_VEHICLE_NAVIGATION);
+
+    /* 上位机心跳把控制模式切到串口调试 */
+    assert(parse_frame(&parser, SERIAL_COMMAND_HEARTBEAT, 0U, 0U, &command) == 1U);
+    app_state_step(&state, &buttons, 1U, BALANCE_UPRIGHT_PITCH_DEG, 10U,
+                   &command);
+    assert(state.control_mode == APP_STATE_SERIAL_DEBUG);
+
+    /* 之后不再来任何命令：超时只退出串口调试，导航必须继续 */
+    step_buttons(&state, &buttons, 0.0f,
+                 VEHICLE_SERIAL_TIMEOUT_MS / STATE_TASK_PERIOD_MS + 2U);
+    assert(state.control_mode == APP_STATE_BUTTON_DEBUG);
+    assert(state.vehicle_mode == APP_VEHICLE_NAVIGATION);
+    assert(state.nav_tracking_paused == 0U);
+}
+
 int main(void)
 {
     app_serial_telemetry_t telemetry = {0};
@@ -690,6 +731,7 @@ int main(void)
     test_balance();
     test_state_and_serial();
     test_navigation_button_flow();
+    test_navigation_survives_serial_timeout();
     test_calibration_switches();
     test_support_auto_entry();
     puts("control_state_test passed");

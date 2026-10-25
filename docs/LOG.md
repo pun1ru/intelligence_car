@@ -393,3 +393,13 @@
 - 参数：前视时间常数 0.55 s、慢速半径 0.50 m、终点收油 0.60/s、加速度限幅 0.60 m/s² 均未动。0.60 m/s 时前视距离 0.33 m 被上限 0.30 m 截住；R=0.5 仍等于慢速半径，弯里不降速。
 - 验证：Keil 全量编译 `0 Error(s), 0 Warning(s)`，`Code=110256 RO-data=12280 RW-data=216 ZI-data=78688`；路径解析 102 点，首点 (0,0)、末点 (-0.5,-1.0)，折线长度 8.070 m（理论 8.071 m）。**未实车验证**。
 - 提醒：在心跳问题修复前，速度提到 0.60 后同样的上位机卡顿仍会让车进保护摔倒，且冲击更大；建议先落实上一条的两项修复再跑高速。
+
+## 2026-10-25（导航脱离上位机：串口超时不再停车）
+
+- 需求：上位机不参与导航，车不连上位机也要能完整跑完；上位机卡顿/关闭不能把车停掉（平衡车保护=断电=摔倒）。
+- 变更（车端 `app_state.c`）：串口 500 ms 超时仍会把 `control_mode` 从 SERIAL_DEBUG 切回 BUTTON_DEBUG（这样按键继续生效），但**只在非导航模式**才 `enter_protection` + `link_lost`。导航状态下超时对车辆模式没有任何影响，跟踪继续。手动模式（平衡/支撑/串口调速）保留原保护，避免拿着过期目标速度一直跑。
+- 变更（上位机 `main.py`）：遥测超时只提示，不再自动发 `STATE PROTECT`；`disconnect()`/关窗口时，如果车辆正在导航则不发 PROTECT，只有非导航状态才沿用原行为。手动 Protect 按钮与 C15 不变。
+- 变更（测试）：`embedded/tests/control_state_test.c` 新增 `test_navigation_survives_serial_timeout()`（C14 起立 → C13 进导航 → 心跳切串口调试 → 停止发命令超过 500 ms → 断言仍是 NAVIGATION 且暂停位为 0）。该用例在裁剪掉前序用例的独立副本上编译运行通过（`control_state_test passed`）。
+- 已知问题（非本次引入）：`control_state_test.c` 的 `test_angle_control_protection()` 第 251 行仍断言 `applied_left == 600`，与当前角度环（误差为 0 输出 0）不符，导致整份测试在它之后就中止；用改动前的 `app_state.c` 编译同样失败。需后续单独修该用例。
+- 验证：Keil 全量编译 `0 Error(s), 0 Warning(s)`；上位机 `py_compile` 通过、`test_protocol + test_nav_log` 8 项通过。**未实车验证**。
+- 使用：正式跑车可以完全不连上位机——上电、静置校准零偏（拨码+C12）、C14 起立、摆到起点、C13 进导航，跑完 C15 或 C13 长按退出。

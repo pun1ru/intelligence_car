@@ -285,8 +285,15 @@ void app_state_step(app_state_t *state, const app_state_buttons_t *buttons,
         if (state->serial_idle_ms >= VEHICLE_SERIAL_TIMEOUT_MS)
         {
             state->control_mode = APP_STATE_BUTTON_DEBUG;
-            enter_protection(state);
-            link_lost = 1U;
+            /* 导航是自主任务：正式比赛禁用无线，上位机卡顿、关闭、甚至从头就没有
+             * 连过，都不能让车停车或断电——否则平衡车会直接倒下。
+             * 其余模式（平衡/支撑/串口手动调速）保持原来的超时保护，
+             * 避免拿着一个过期的目标速度一直跑下去。 */
+            if (state->vehicle_mode != APP_VEHICLE_NAVIGATION)
+            {
+                enter_protection(state);
+                link_lost = 1U;
+            }
         }
     }
 
