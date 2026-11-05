@@ -198,15 +198,15 @@
  * 锁存为"已跑完"并停车，避免又掉头回去追终点（实车打转就是这么来的）。 */
 #define NAV_TRACKING_PAST_END_M      0.03f
 /* 速度上限演进：0.20（功能验证）→ 0.40（导航层确认）→ 0.60（2026-10-19 试探）
- * → 0.40（2026-10-24 新测试路径按 0.40 跑）→ 0.60（2026-10-24 回到 0.60 测试）。
- * 0.60 m/s 时前视距离 = 0.55 × 0.6 = 0.33 m，被上限 0.30 m 截住。
- * 弯里按曲率自动降速：目标速度 = 上限 × (R / SLOW_RADIUS)；R=0.5、慢速半径
- * 0.50 时不降速；若把慢速半径调到 0.75，弯里为目标速度的 2/3（约 0.40 m/s）。
- * 上限受 BALANCE_SPEED_TARGET_MAX_MPS（1.0）约束。若弯里开始甩/抖，先考虑调
- * NAV_TRACKING_SLOW_RADIUS_M，而不是直接降直道速度。 */
-#define NAV_TRACKING_SPEED_MAX_M_S   0.60f
+ * → 0.70（2026-11-04 资格赛提速）。弯道速度按实际路径曲率计算：
+ *   speed = SPEED_MAX × (R / SLOW_RADIUS)
+ * 当前慢速半径取 0.48 m：R=0.45 的测试弯道对应 0.70×0.45/0.48 ≈ 0.656 m/s，
+ * 直道仍为 0.70 m/s；更急的弯道会继续自动降速。
+ * 纯跟踪还会用 Yaw 误差估算曲率，两者取较小半径，避免跟线过准时误判为直道。
+ * 上限受 BALANCE_SPEED_TARGET_MAX_MPS（1.0）约束。 */
+#define NAV_TRACKING_SPEED_MAX_M_S   0.70f
 #define NAV_TRACKING_SPEED_MIN_M_S   0.15f
-#define NAV_TRACKING_SLOW_RADIUS_M   0.50f
+#define NAV_TRACKING_SLOW_RADIUS_M   0.48f
 #define NAV_TRACKING_GOAL_RADIUS_M   0.10f
 #define VEHICLE_ARM_PITCH_MAX_DEG    10.0f
 #define VEHICLE_SUPPORT_ARM_PITCH_MAX_DEG 4.0f

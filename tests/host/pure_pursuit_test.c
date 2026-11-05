@@ -78,6 +78,21 @@ static const pure_pursuit_point_t sharp_turn_path[] =
     {0.3f, 0.0f}, {0.3f, 0.5f}, {0.3f, 1.0f}
 };
 
+/* R=0.45 m 的圆弧，用来验证跟线准确时仍会按路径曲率降低目标速度。 */
+static const pure_pursuit_point_t curve_path[] =
+{
+    {0.450f, 0.000f},
+    {0.443f, 0.078f},
+    {0.423f, 0.154f},
+    {0.389f, 0.225f},
+    {0.344f, 0.290f},
+    {0.288f, 0.347f},
+    {0.225f, 0.389f},
+    {0.154f, 0.423f},
+    {0.078f, 0.443f},
+    {0.000f, 0.450f}
+};
+
 /* 直线：车头已经朝前，期望航向接近 0、速度取上限、横向偏差接近 0 */
 static void test_straight_ahead(void)
 {
@@ -137,6 +152,23 @@ static void test_sharp_turn_slows_down(void)
                             0.0f, &output);
     check_between("turn/speed", output.target_speed_m_s, 0.15f, 0.75f);
     check_between("turn/yaw_error", output.yaw_error_deg, 30.0f, 90.0f);
+}
+
+/* 车沿圆弧行驶、Yaw 误差很小时，也必须由路径曲率把速度降到弯道值。 */
+static void test_curve_radius_slows_down(void)
+{
+    pure_pursuit_config_t config = test_config();
+    pure_pursuit_state_t state;
+    pure_pursuit_output_t output;
+
+    config.lookahead_m = 0.15f;
+    config.speed_max_m_s = 0.70f;
+    config.slow_radius_m = 0.48f;
+    pure_pursuit_init(&state);
+    (void)pure_pursuit_step(&config, &state, curve_path, 10U, 0.450f, 0.000f,
+                            90.0f, &output);
+    check_between("curve/path_radius_speed", output.target_speed_m_s, 0.64f,
+                  0.67f);
 }
 
 /* 到达最后一个点附近即判定跑完 */
@@ -275,6 +307,7 @@ int main(void)
     test_offset_right_of_path();
     test_offset_left_of_path();
     test_sharp_turn_slows_down();
+    test_curve_radius_slows_down();
     test_goal_detection();
     test_index_never_goes_back();
     test_single_point_path();

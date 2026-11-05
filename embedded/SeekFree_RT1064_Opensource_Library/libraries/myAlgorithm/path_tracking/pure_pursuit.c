@@ -34,6 +34,54 @@ static float pure_pursuit_distance(float ax, float ay, float bx, float by)
     return sqrtf(dx * dx + dy * dy);
 }
 
+/* 前视点附近三点构成的圆半径。长路径取前视点前后各 3 个点，跨过约 30°
+ * 圆弧，避免 1 mm 坐标量化在相邻短线段上放大成虚假曲率；短路径退化为
+ * 相邻三点。直线返回无穷大；点阵很稀的尖角可能仍显示为直线，因此调用方
+ * 还要用 Yaw 误差估算的半径兜底。 */
+static float pure_pursuit_path_radius(const pure_pursuit_point_t *path,
+                                      uint16_t count, uint16_t index)
+{
+    const pure_pursuit_point_t *a;
+    const pure_pursuit_point_t *b;
+    const pure_pursuit_point_t *c;
+    uint16_t span;
+    float ab;
+    float bc;
+    float ca;
+    float cross;
+
+    if (count < 3U)
+    {
+        return INFINITY;
+    }
+    span = (count >= 7U) ? 3U : 1U;
+    if (index < span)
+    {
+        index = span;
+    }
+    else if (index >= (uint16_t)(count - span))
+    {
+        index = (uint16_t)(count - 1U - span);
+    }
+
+    a = &path[index - span];
+    b = &path[index];
+    c = &path[index + span];
+    ab = pure_pursuit_distance(a->x_m, a->y_m, b->x_m, b->y_m);
+    bc = pure_pursuit_distance(b->x_m, b->y_m, c->x_m, c->y_m);
+    ca = pure_pursuit_distance(c->x_m, c->y_m, a->x_m, a->y_m);
+    cross = fabsf((b->x_m - a->x_m) * (c->y_m - a->y_m) -
+                  (b->y_m - a->y_m) * (c->x_m - a->x_m));
+    if ((ab <= 0.0f) || (bc <= 0.0f) || (ca <= 0.0f) ||
+        (cross <= PURE_PURSUIT_MIN_CURVATURE))
+    {
+        return INFINITY;
+    }
+
+    /* R = a*b*c/(4*Area)，其中 Area = cross/2。 */
+    return ab * bc * ca / (2.0f * cross);
+}
+
 /* 配置合法性：非法时宁可不算，也不要用奇怪的参数开车 */
 static uint8_t pure_pursuit_config_valid(const pure_pursuit_config_t *config)
 {
@@ -188,6 +236,8 @@ uint8_t pure_pursuit_step(const pure_pursuit_config_t *config,
     float yaw_error_deg;
     float curvature;
     float radius;
+    float path_radius;
+    float yaw_radius;
     float speed;
     float target_x;
     float target_y;
@@ -223,12 +273,21 @@ uint8_t pure_pursuit_step(const pure_pursuit_config_t *config,
     }
     yaw_error_deg = pure_pursuit_wrap_deg(target_heading_deg - heading_deg);
 
-    /* 曲率估计：把前视点看成一段圆弧的终点，kappa = 2*sin(偏角)/前视距离。
-     * 直线上偏角为 0、半径为无穷，所以速度取上限；弯越急半径越小。 */
+    /* Yaw 误差估算：把前视点看成圆弧终点，kappa=2*sin(偏角)/前视距离。
+     * 它适合点很稀的尖角路径，但车在弯内跟得很准时偏角也很小，不能单独
+     * 用来判断前方是不是弯道。 */
     curvature = 2.0f * sinf(yaw_error_deg * PURE_PURSUIT_RAD_PER_DEG) /
                 config->lookahead_m;
-    radius = (fabsf(curvature) > PURE_PURSUIT_MIN_CURVATURE) ?
+    yaw_radius = (fabsf(curvature) > PURE_PURSUIT_MIN_CURVATURE) ?
         (1.0f / fabsf(curvature)) : config->slow_radius_m;
+    /* 再按前视点附近的实际路径点估算曲率。两者取较小半径：正常圆弧由
+     * path_radius 控制，稀疏尖角由 yaw_radius 兜底。 */
+    path_radius = pure_pursuit_path_radius(path, count, target);
+    radius = fminf(path_radius, yaw_radius);
+    if (!isfinite(radius))
+    {
+        radius = config->slow_radius_m;
+    }
     if (radius >= config->slow_radius_m)
     {
         speed = config->speed_max_m_s;

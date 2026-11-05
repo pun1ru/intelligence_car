@@ -92,8 +92,10 @@ void app_nav_init(app_nav_state_t *state)
     state->enabled = (NAV_TRACKING_ENABLE_DEFAULT != 0U) ? 1U : 0U;
     state->paused = 0U;
     state->finished_latched = 0U;
-    /* 起始按最高速估前视距离，起步时不会因为速度还是 0 而只看眼前一点点 */
-    state->last_speed_m_s = state->config.speed_max_m_s;
+    /* 上一拍目标速度同时用于加速限幅。起步必须从 0 开始，否则第一拍会
+     * 直接给速度环最高目标，平衡车会猛烈前倾并前后振荡。前视距离在速度
+     * 较低时由 NAV_TRACKING_LOOKAHEAD_MIN_M 保底。 */
+    state->last_speed_m_s = 0.0f;
 }
 
 void app_nav_set_enabled(app_nav_state_t *state, uint8_t enabled)
@@ -111,7 +113,7 @@ void app_nav_set_enabled(app_nav_state_t *state, uint8_t enabled)
         pure_pursuit_init(&state->pursuer);
         state->paused = 0U;
         state->finished_latched = 0U;
-        state->last_speed_m_s = state->config.speed_max_m_s;
+        state->last_speed_m_s = 0.0f;
     }
 }
 
@@ -152,7 +154,7 @@ void app_nav_reset(app_nav_state_t *state)
         state->command = (app_nav_command_t){0};
         state->paused = 0U;
         state->finished_latched = 0U;
-        state->last_speed_m_s = state->config.speed_max_m_s;
+        state->last_speed_m_s = 0.0f;
     }
 }
 
