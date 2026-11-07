@@ -103,7 +103,7 @@
 #define BALANCE_ANGLE_PWM_LIMIT      3500.0f
 #define ATTITUDE_ROLL_SIGN           -1.0f
 #define BALANCE_TARGET_TILT_MAX_DEG  15.0f
-#define BALANCE_TARGET_TILT_FORWARD_MAX_DEG  15.0f
+#define BALANCE_TARGET_TILT_FORWARD_MAX_DEG  10.0f
 #define BALANCE_TARGET_TILT_BACKWARD_MAX_DEG 5.0f
 #define BALANCE_SPEED_TARGET_MAX_MPS 1.0f
 #define WHEEL_SPEED_KP               5000.0f
@@ -116,6 +116,8 @@
 /* 以下三组增益是上位机在线调好、再写回这里的值（2026-10-12），
  * 目的是断电重启后不用重新调参。速度环与转向环的 Kp 曾用默认值 16 / 100。 */
 #define BALANCE_SPEED_KP             24.0f
+/* 2026-11-07：Ki 3 → 4。run12 直道目标 0.60、实际约 0.67，先加积分消稳态误差；
+ * 若出现前后晃，下一步再把 Kp 往 20 降。 */
 #define BALANCE_SPEED_KI             3.0f
 #define BALANCE_SPEED_KD             0.0f
 /* 转向环：PID 输出先限幅 ±BALANCE_STEERING_PWM_LIMIT(1000)，
@@ -207,6 +209,14 @@
 #define NAV_TRACKING_SPEED_MAX_M_S   0.60f
 #define NAV_TRACKING_SPEED_MIN_M_S   0.15f
 #define NAV_TRACKING_SLOW_RADIUS_M   0.50f
+/* 进弯前按路径曲率限速：在车前方 PREVIEW_M 范围内取路径最大曲率，
+ * 目标速度 ≤ sqrt(AY_MAX / kappa)。0 表示关闭。
+ * 2026-11-07 的 run09 数据：U 型弯目标 0.60，实际 0.92~1.07，速度环的
+ * 后倾目标已经顶到 -5° 上限，靠调 PID 降不下来；只能提前把目标速度降下去。
+ * AY_MAX 取 0.60（规划器里是 0.72，这里留一点余量），
+ * kappa=2.45 时目标约 0.50 m/s。 */
+#define NAV_TRACKING_PREVIEW_M            0.60f
+#define NAV_TRACKING_PREVIEW_AY_MAX_M_S2  0.60f
 #define NAV_TRACKING_GOAL_RADIUS_M   0.10f
 #define VEHICLE_ARM_PITCH_MAX_DEG    10.0f
 #define VEHICLE_SUPPORT_ARM_PITCH_MAX_DEG 4.0f

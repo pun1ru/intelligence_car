@@ -11,6 +11,7 @@
 #define PURE_PURSUIT_RAD_PER_DEG 0.017453292519943295f
 #define PURE_PURSUIT_DEG_PER_RAD 57.29577951308232f
 #define PURE_PURSUIT_MIN_CURVATURE 1.0e-6f
+#define PURE_PURSUIT_MIN_SEGMENT_M 1.0e-6f
 
 /* 把角度收进 [-180, 180]，跨界时走短边 */
 static float pure_pursuit_wrap_deg(float angle_deg)
@@ -34,13 +35,72 @@ static float pure_pursuit_distance(float ax, float ay, float bx, float by)
     return sqrtf(dx * dx + dy * dy);
 }
 
-/* 配置合法性：非法时宁可不算，也不要用奇怪的参数开车 */
+/* 从 start 点沿路径向前 preview_m 米，估计这段路径的最大离散曲率。
+ * 曲率用相邻两段的转角除以两段平均长度：kappa ≈ dtheta / ds。
+ * 点距 0.05 m 时这个估计对速度限幅足够；返回 0 表示直线或点太少。
+ * 只看"前方"是为了提前减速：等到车头误差变大再降速，平衡车的后倾权限
+ * 往往已经用满（见 docs/LOG.md 2026-11-07 的 U 型弯数据）。 */
+static float pure_pursuit_preview_curvature(const pure_pursuit_point_t *path,
+                                            uint16_t count, uint16_t start,
+                                            float preview_m)
+{
+    uint16_t index;
+    float traveled_m = 0.0f;
+    float max_curvature = 0.0f;
+
+    if ((path == NULL) || (count < 3U) ||
+        (start >= (uint16_t)(count - 2U)) || !(preview_m > 0.0f))
+    {
+        return 0.0f;
+    }
+
+    for (index = (uint16_t)(start + 1U);
+         (uint16_t)(index + 1U) < count; index++)
+    {
+        float dx1 = path[index].x_m - path[index - 1U].x_m;
+        float dy1 = path[index].y_m - path[index - 1U].y_m;
+        float dx2 = path[index + 1U].x_m - path[index].x_m;
+        float dy2 = path[index + 1U].y_m - path[index].y_m;
+        float length1 = sqrtf(dx1 * dx1 + dy1 * dy1);
+        float length2 = sqrtf(dx2 * dx2 + dy2 * dy2);
+        float cross;
+        float dot;
+        float angle;
+        float curvature;
+
+        if ((length1 < PURE_PURSUIT_MIN_SEGMENT_M) ||
+            (length2 < PURE_PURSUIT_MIN_SEGMENT_M))
+        {
+            continue;
+        }
+        cross = dx1 * dy2 - dy1 * dx2;
+        dot = dx1 * dx2 + dy1 * dy2;
+        angle = fabsf(atan2f(cross, dot));
+        curvature = angle / ((length1 + length2) * 0.5f);
+        if (curvature > max_curvature)
+        {
+            max_curvature = curvature;
+        }
+        traveled_m += length1;
+        if (traveled_m >= preview_m)
+        {
+            break;
+        }
+    }
+    return max_curvature;
+}
+
+/* 配置合法性：非法时宁可不算，也不要用奇怪的参数开车。
+ * preview_m / ay_max_m_s2 允许为 0（关闭预览限速），但不能是 NaN。 */
 static uint8_t pure_pursuit_config_valid(const pure_pursuit_config_t *config)
 {
     return ((config != NULL) && isfinite(config->lookahead_m) &&
             (config->lookahead_m > 0.0f) && isfinite(config->speed_max_m_s) &&
             isfinite(config->speed_min_m_s) && isfinite(config->slow_radius_m) &&
-            (config->slow_radius_m > 0.0f) && isfinite(config->goal_radius_m)) ? 1U : 0U;
+            (config->slow_radius_m > 0.0f) && isfinite(config->preview_m) &&
+            (config->preview_m >= 0.0f) && isfinite(config->ay_max_m_s2) &&
+            (config->ay_max_m_s2 >= 0.0f) &&
+            isfinite(config->goal_radius_m)) ? 1U : 0U;
 }
 
 void pure_pursuit_init(pure_pursuit_state_t *state)
@@ -244,6 +304,30 @@ uint8_t pure_pursuit_step(const pure_pursuit_config_t *config,
     if (speed > config->speed_max_m_s)
     {
         speed = config->speed_max_m_s;
+    }
+    /* 进弯前限速：看车前方 preview_m 米内的最大路径曲率，
+     * 目标速度不超过 sqrt(ay_max / kappa)。当前航向误差很小时，上面的
+     * 几何曲率估计会以为"还是直线"，等到误差变大已经来不及；这一项
+     * 用路径几何提前把速度降下来。 */
+    if ((config->preview_m > 0.0f) && (config->ay_max_m_s2 > 0.0f))
+    {
+        float preview_curvature = pure_pursuit_preview_curvature(
+            path, count, closest, config->preview_m);
+
+        if (preview_curvature > PURE_PURSUIT_MIN_CURVATURE)
+        {
+            float preview_speed = sqrtf(config->ay_max_m_s2 /
+                                        preview_curvature);
+
+            if (preview_speed < config->speed_min_m_s)
+            {
+                preview_speed = config->speed_min_m_s;
+            }
+            if (preview_speed < speed)
+            {
+                speed = preview_speed;
+            }
+        }
     }
 
     output->target_speed_m_s = speed;

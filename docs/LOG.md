@@ -431,3 +431,59 @@
 - 验证（本机实际运行）：① 用 Keil 自带 armclang（`--target=arm-arm-none-eabi -mcpu=cortex-m7 -mfpu=fpv5-d16 -mfloat-abi=hard -std=c99 -Wall -Wextra`）单文件编译导出的 `trajectory.c`，0 告警，`fromelf` 查得 `trajectory_points` 3260 字节、`trajectory_surface` 163 字节，均在只读段；② 同样编译文档第 6.3 节的适配层示意代码（配固件真实的 `pure_pursuit.h`、`app_nav_path.h`），0 告警；③ 把导出的 `nav_path_points.inc` 替换进 `app_nav_path.c` 的临时副本，用上位机同款正则解析出的点数与导出一致，`APP_NAV_PATH_DEFINED` 与 `app_nav_path_count()` 的 `sizeof` 写法仍然成立。
 - 说明：此前日志写"本机没有 gcc、导出 C 未编译"，现在发现 Keil 目录里有 armclang，已补做单文件编译；该结论只覆盖单文件，**没有加入 Keil 工程完整构建，也没有链接和上板**。
 - 未验证/未解决：适配层示意代码没有放进固件构建；`velocity/yaw/curvature` 字段在固件里如何使用只是设计建议，固件现状仍只读 `x,y`；上车前检查清单是建议，没有实车走过一遍。
+
+## 2026-11-07（路径：安全余量 0.05 → 0.12 m 重规划并替换路径表）
+
+- 背景：`upper/logs/nav_20261107_111755_run08.csv`（三锥桶测试布局，速度上限 0.60）实测横向误差 −5.5~+7.1 cm，三个桶最近距离 0.159 / 0.140 / 0.131 m；规划硬半径 0.14 m（桶 0.04 + 车体 0.10），旧 0.05 m 余量已被吃光，第三个桶低于硬半径 9 mm，存在蹭桶风险。
+- 变更：用 `pathplanning` 按 `safety_margin_m=0.12` 重规划同一布局（锥桶 (1.26,0)L/(2.20,0)R/(3.20,0)L，起跑线 x=0.30，回程 y≈0.67），导出 `pathplanning/pathplan_m12/`；把 `nav_path_points.inc` 整体替换进 `app_nav_path.c`，文件头注释改成实际路径（168 点、点距 0.05 m、到过线 7.589 m、规划 13.48 s、过线后 0.75 m 尾段、fingerprint `de8611d4`）。`APP_NAV_PATH_DEFINED` 保持 1。
+- 验证：规划器报告 pass，三个桶最小距离均 0.26 m（硬半径 0.14 + 余量 0.12），最大曲率 2.451 1/m；Keil 全量编译 `0 Error(s), 0 Warning(s)`，`Code=110256 RO-data=12808 RW-data=216 ZI-data=78688`（RO +48 B = 6 点 × 8 B）。**未实车验证新路径。**
+- 未解决：新路径待实车复跑并核对三个桶最近距离；速度环/终点锁存仍待改。
+
+## 2026-11-07（速度：U 型弯前按路径曲率限速）
+
+- 背景：`upper/logs/nav_20261107_190625_run09.csv`（新 168 点路径）：目标速度 0.60，直道实际平均约 0.67，U 型弯 6~8 s 平均 0.92、峰值 1.07；U 型弯里速度环目标 pitch 已到 `-97°`（base `-92°`，后倾 5° 上限），实际 pitch `-94.5°`，再调 PID 也降不下来。结论：这是**进弯前目标速度太高 + 平衡车后倾权限有限**，不是单纯 Kp/Ki 问题。
+- 变更：`pure_pursuit` 增加前方曲率预览限速：从最近点沿路径向前 `preview_m` 内取最大离散曲率 κ，目标速度取 `min(原目标, sqrt(ay_max/κ))`；`pure_pursuit_config_t` 新增 `preview_m`/`ay_max_m_s2`，`app_nav_init` 从 `general_define.h` 的 `NAV_TRACKING_PREVIEW_M=0.60f`、`NAV_TRACKING_PREVIEW_AY_MAX_M_S2=0.60f` 赋值；0 表示关闭。主机测试新增 `test_preview_slows_before_corner`。
+- 验证：Keil 全量编译 `0 Error(s), 0 Warning(s)`，`Code=111096 RO-data=12808 RW-data=216 ZI-data=78696`；armclang `-fsyntax-only` 通过 `pure_pursuit.c` 和 `tests/host/pure_pursuit_test.c`；本机没有 gcc，**主机测试未实际运行**。按路径模拟，κ=2.45 时目标约 0.495 m/s（旧 0.60），直道仍 0.60。
+- 实车复跑（`upper/logs/nav_20261107_192912_run12.csv`）：预览限速生效——U 型弯 6~8 s 实际平均 0.92 → 0.57、峰值 1.07 → 0.70；三个桶最近 0.227 / 0.213 / 0.211 m；横向误差最大 5.4 cm；过线 12.81 s（规划 13.48 s），无 Protect/丢帧。直道 8~10.8 s 仍 0.666 vs 目标 0.596；终点仍在 x≈−0.36~−0.43 以 0.02~0.05 m/s 蹭约 9 s，未锁存 `finished`。
+- 未解决：直道速度环稳态误差（0.67 vs 0.60）未调；终点锁存仍未触发（`pure_pursuit` 要求最近点是最后一个点，而车停在倒数第二个点附近）；PID 增益未改，下一步先修终点锁存或在线调速度环。
+
+## 2026-11-07（速度环 Ki 3 → 4）
+
+- 背景：`run12` 直道 8~10.8 s 目标平均 0.596、实际 0.666，稳态误差约 0.07 m/s；速度环当前 `Kp=24`、`Ki=3`、`Kd=0`。
+- 变更：`general_define.h` 的 `BALANCE_SPEED_KI` 由 `3.0f` 改为 `4.0f`（单变量）；Kp/Kd、角度环、转向环、导航限速均未动。目的：加积分消直道稳态误差；若出现前后晃，下一步把 `Kp` 往 20 降。
+- 验证：Keil 全量编译 `0 Error(s), 0 Warning(s)`，`Code=111096 RO-data=12808 RW-data=216 ZI-data=78696`。**未实车验证**。
+- 未解决：待直线测试确认实际速度是否落到 0.60 附近且不振荡；终点锁存/零速来回蹭仍未处理。
+
+## 2026-11-07（直线速度环测试路径）
+
+- 目的：给 `Ki=4` 的直线测试一个独立路径，避免 S 形弯道影响速度读数。
+- 变更：`app_nav_path.c` 增加 `APP_NAV_PATH_TEST_STRAIGHT` 开关；`1` = 3 m 直线（(0,0) → (3.0,0)，点距 0.05 m，共 61 点，0.5~2.0 m 为稳态段），`0` = 原来的三锥桶 S 形 168 点路径。默认 `1`。
+- 验证：Keil 全量编译 `0 Error(s), 0 Warning(s)`，`Code=111096 RO-data=11952 RW-data=216 ZI-data=78696`；RO 比 S 形少 856 B（107 点 × 8 B），说明编进去的是 61 点直线表。**未实车验证**。
+- 用法：车放 `(0,0)`、车头朝 +X，按 C13 进导航；目标 0.60，观察 0.5~2.0 m 的实际速度。测完把 `APP_NAV_PATH_TEST_STRAIGHT` 改回 `0` 恢复 S 形路径。
+- **修正（同次）**：第一次加开关时 `APP_NAV_PATH_DEFINED` 还留在 `#else` 的 S 分支里，直线分支没有定义它，`app_nav_path_count()` 走到 `return 0`，导航层认为路径为空，**车不动**。已把宏移到 `#if` 之前；重新编译 `0 Error(s), 0 Warning(s)`，并用 armclang `-E` 确认 `app_nav_path_count()` 走 `sizeof` 分支、预处理结果只含 61 点直线表（`{3.000f, 0.000f}` 在，`{-0.450f, 0.670f}` 不在）。
+
+## 2026-11-07（速度环实车调参：Ki、Kp、前倾限幅）
+
+- `run04`（Kp=24 / Ki=4）：0.5~2.0 m 平均 0.674，1.4~1.8 m 稳态 0.619，起步峰值 0.810；Ki 4 相比 Ki 3 没有收益。
+- `run05`（Kp=20 / Ki=3）：平均 0.699，稳态 0.624，起步峰值 0.911；Kp 20 更差，说明问题不在速度环增益。
+- `run06`（Kp=24 / Ki=3 + `BALANCE_TARGET_TILT_FORWARD_MAX_DEG=10`）：平均 0.663，稳态 **0.609**，起步峰值 **0.774**；起步超调明显下降，稳态基本等于目标 0.60。
+- 结论：保留 **Kp=24 / Ki=3 / 前倾 10°**；不再调 PID 增益。若还想压起步峰值，下一步把前倾降到 8°（单变量）；若起步太肉回到 12°。
+- 未解决：终点仍会在 2.98 m 后回蹭到 2.83 m（零速来回蹭/终点锁存）；待切回 S 形路径复跑，确认 U 型弯实际速度和三个桶最近距离没有变差。
+
+## 2026-11-07（上位机参考路径按开关选表）
+
+- 背景：`app_nav_path.c` 加上直线/S 双表和 `APP_NAV_PATH_TEST_STRAIGHT` 开关后，上位机 `load_reference_path()` 仍只取文件里第一个 `nav_path_points[]`，跑 S 形时参考线画成了直线；图上橙色/蓝色轨迹是对的，虚线是错的。
+- 变更：`upper/main.py` 读取 `APP_NAV_PATH_TEST_STRAIGHT`，`1` 选第一张表、`0` 选第二张表；没有开关的旧文件仍取第一张。参考线只在启动时读一次，改完路径文件要**重启上位机**才会更新。
+- 验证：`py_compile` 通过；用当前文件验证选表逻辑（当前两个分支暂时都是 S 表，选到 168 点）。**未接实车。**
+- 未解决：`app_nav_path.c` 目前两个分支的表都已被替换成 S 形，直线 61 点表丢失，开关实际失效；需要恢复第一分支的直线表，或直接删掉直线分支。
+
+## 2026-11-07（删除直线测试分支，只保留 S 表）
+
+- 变更：`app_nav_path.c` 删除 `APP_NAV_PATH_TEST_STRAIGHT` 开关、直线分支和 `#if/#else/#endif`，只保留三锥桶 S 形 168 点表；`APP_NAV_PATH_DEFINED` 保持 1。`upper/main.py` 的参考线解析保留兼容（文件没有开关时取第一张表）。
+- 验证：Keil 全量编译 `0 Error(s), 0 Warning(s)`，`Code=111096 RO-data=12808 RW-data=216 ZI-data=78696`（168 点 S 表）；`py_compile upper/main.py` 通过；用同一正则解析确认文件里只剩一张 `nav_path_points[]`，168 点、首点 (0,0)、末点 (-0.45,0.67)。
+- 未解决：`run07` 曾在 U 型弯出口附近进 Protect，待确认是否人为拿车或卡住。
+
+## 2026-11-07（决定不修终点锁存/零速来回蹭）
+
+- 决定：不修改 `pure_pursuit` 的 `finished` 判定，也不做零速死区。理由：比赛计时到过线为止，过线后 0.02~0.05 m/s 的来回蹭不影响成绩；只要车不蹭出场地边界、不撞东西。
+- 影响：**不改代码、不重新编译**；`TODO_LIST.md`、`HANDOVER.md`、`STATUS.md`、`TUNING_GUIDE.md` 已标注这项不做。若后续发现出界风险，再回头处理。

@@ -20,3 +20,7 @@ tests/host/*.o
 
 # Upper monitor navigation logs (CSV recordings)
 upper/logs/
+
+# Generated path-planning exports (pathplan_m12 is the current plan and is tracked)
+pathplanning/pathplan/
+pathplanning/out/

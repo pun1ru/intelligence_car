@@ -56,6 +56,8 @@ static pure_pursuit_config_t test_config(void)
     config.speed_max_m_s = 0.80f;
     config.speed_min_m_s = 0.15f;
     config.slow_radius_m = 0.50f;
+    config.preview_m = 0.60f;
+    config.ay_max_m_s2 = 0.60f;
     config.goal_radius_m = 0.10f;
     return config;
 }
@@ -137,6 +139,32 @@ static void test_sharp_turn_slows_down(void)
                             0.0f, &output);
     check_between("turn/speed", output.target_speed_m_s, 0.15f, 0.75f);
     check_between("turn/yaw_error", output.yaw_error_deg, 30.0f, 90.0f);
+}
+
+/* 前方 0.6 m 处有 90° 急弯：开启预览后，车还在直线上就要把速度降下来；
+ * 关闭预览时同样的位姿应保持直线速度。 */
+static void test_preview_slows_before_corner(void)
+{
+    pure_pursuit_config_t config = test_config();
+    pure_pursuit_state_t state;
+    pure_pursuit_output_t output;
+    const pure_pursuit_point_t corner_path[] =
+    {
+        {0.0f, 0.0f}, {0.3f, 0.0f}, {0.6f, 0.0f},
+        {0.6f, 0.5f}, {0.6f, 1.0f}
+    };
+
+    config.preview_m = 0.0f;
+    pure_pursuit_init(&state);
+    (void)pure_pursuit_step(&config, &state, corner_path, 5U, 0.0f, 0.0f,
+                            0.0f, &output);
+    check_close("preview/off_speed", output.target_speed_m_s, 0.80f);
+
+    config.preview_m = 0.60f;
+    pure_pursuit_init(&state);
+    (void)pure_pursuit_step(&config, &state, corner_path, 5U, 0.0f, 0.0f,
+                            0.0f, &output);
+    check_between("preview/on_speed", output.target_speed_m_s, 0.15f, 0.45f);
 }
 
 /* 到达最后一个点附近即判定跑完 */
@@ -275,6 +303,7 @@ int main(void)
     test_offset_right_of_path();
     test_offset_left_of_path();
     test_sharp_turn_slows_down();
+    test_preview_slows_before_corner();
     test_goal_detection();
     test_index_never_goes_back();
     test_single_point_path();

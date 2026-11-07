@@ -47,6 +47,14 @@ gain.
 跟踪指令由 `decision_task` 每 10 ms 更新（`app_nav`：位姿 + 路径表 → 目标速度与
 目标航向），`control_task` 每 5 ms 取快照传给 `app_control_step`。接管规则如下：
 
+目标速度由 `pure_pursuit` 取两项较小值：① 当前前视几何估出的曲率对应的速度
+（原有逻辑）；② 车前方 `NAV_TRACKING_PREVIEW_M`（默认 0.60 m）内路径最大
+曲率对应的 `v = sqrt(NAV_TRACKING_PREVIEW_AY_MAX_M_S2 / kappa)`（2026-11-07
+加入，默认 `AY_MAX=0.60`）。第二项用于**提前减速**：2026-11-07 的实车日志
+（`nav_20261107_190625_run09.csv`）显示 U 型弯里速度环的后倾目标已经顶到
+`-5 deg` 上限（目标 pitch `-97 deg`），实际速度仍到 0.92~1.07 m/s；等到
+航向误差变大再降速已经来不及。预览限速把弯前目标压到约 0.50 m/s。
+
 | 条件 | 控制环跟随的目标 | 转向环 |
 | --- | --- | --- |
 | 导航状态且指令有效（`active`） | 路径跟踪的目标速度/航向 | 强制打开 |
@@ -94,4 +102,6 @@ gain.
 Support mode forces the steering loop off and clears its integral. When Support
 returns to Balance, the state task seeds the target Yaw from the current measured
 Yaw. The speed loop default Kp is `24`; its pitch target limit is asymmetric:
-`+15 deg` forward and `-5 deg` backward, while the angle PWM limit is `3500`.
+`+10 deg` forward and `-5 deg` backward (forward was `+15` before 2026-11-07;
+the lower cap reduces the standstill acceleration overshoot), while the angle
+PWM limit is `3500`.

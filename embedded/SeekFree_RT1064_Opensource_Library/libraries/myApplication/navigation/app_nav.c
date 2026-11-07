@@ -86,6 +86,8 @@ void app_nav_init(app_nav_state_t *state)
     state->config.speed_max_m_s = NAV_TRACKING_SPEED_MAX_M_S;
     state->config.speed_min_m_s = NAV_TRACKING_SPEED_MIN_M_S;
     state->config.slow_radius_m = NAV_TRACKING_SLOW_RADIUS_M;
+    state->config.preview_m = NAV_TRACKING_PREVIEW_M;
+    state->config.ay_max_m_s2 = NAV_TRACKING_PREVIEW_AY_MAX_M_S2;
     state->config.goal_radius_m = NAV_TRACKING_GOAL_RADIUS_M;
     pure_pursuit_init(&state->pursuer);
     state->command = (app_nav_command_t){0};
