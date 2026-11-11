@@ -105,7 +105,11 @@
 #define BALANCE_TARGET_TILT_MAX_DEG  15.0f
 #define BALANCE_TARGET_TILT_FORWARD_MAX_DEG  10.0f
 #define BALANCE_TARGET_TILT_BACKWARD_MAX_DEG 5.0f
-#define BALANCE_SPEED_TARGET_MAX_MPS 1.0f
+/* 速度环允许的目标速度上限（也是串口/状态机目标的上限）。
+ * 2026-11-11：1.0 → 1.2 → 1.4，配合 NAV_TRACKING_SPEED_MAX_M_S 的直道提速。
+ * 这个钳位在 app_balance_step 里作用于速度环输入，导航目标再高也会被它截住，
+ * 所以两处必须一起改。run31（直道 1.40）：过线 8.08 s、1.39 m/s。 */
+#define BALANCE_SPEED_TARGET_MAX_MPS 1.4f
 #define WHEEL_SPEED_KP               5000.0f
 #define WHEEL_SPEED_KI               0.0f
 #define WHEEL_SPEED_KD               100.0f
@@ -116,8 +120,12 @@
 /* 以下三组增益是上位机在线调好、再写回这里的值（2026-10-12），
  * 目的是断电重启后不用重新调参。速度环与转向环的 Kp 曾用默认值 16 / 100。 */
 #define BALANCE_SPEED_KP             24.0f
-/* 2026-11-07：Ki 3 → 4。run12 直道目标 0.60、实际约 0.67，先加积分消稳态误差；
- * 若出现前后晃，下一步再把 Kp 往 20 降。 */
+/* 2026-11-07：曾把 Ki 3→4 想消直道稳态误差，实车无收益，已回到 3。
+ * 2026-11-11 run23/24：直道目标 1.0、实际 1.2~1.5 是后倾限幅（-5 deg，
+ * 目标 -97）顶满、实际 pitch 只到 -94.5 造成的，不是增益问题：全导航段
+ * 有 29~41% 的时间 target_pitch 钉在 -97，实测减速约 0.2 m/s²，而加速
+ * 可达 0.6+。不要再靠改 Kp/Ki 压回程速度，先把底板固定/抬高，再考虑
+ * BALANCE_TARGET_TILT_BACKWARD_MAX_DEG 5→6。 */
 #define BALANCE_SPEED_KI             3.0f
 #define BALANCE_SPEED_KD             0.0f
 /* 转向环：PID 输出先限幅 ±BALANCE_STEERING_PWM_LIMIT(1000)，
@@ -125,7 +133,11 @@
  * 所以大角度转向主要靠 BALANCE_STEERING_FEEDFORWARD_PWM_PER_DEG。 */
 #define BALANCE_STEERING_KP          30.0f
 #define BALANCE_STEERING_KI          2.0f
-#define BALANCE_STEERING_KD          0.0f
+/* 2026-11-11 run07：弯道 0.8 m/s 下 yaw rate ±4.8 rad/s、cross-track 0.105 m，
+ * 转向环 Kd=0 欠阻尼。加 2.0 后 run14 弯道 yaw 降到 3.8 rad/s；再加到 3.0
+ * （run15/16）后回程反而更抖（return yaw 3.9/6.3 rad/s），所以退回 2.0。
+ * 回程抖的主因还要看速度环（run15/16 target 0.8、实际 1.2~1.4）。 */
+#define BALANCE_STEERING_KD          2.0f
 #define BALANCE_STEERING_PWM_LIMIT   1000.0f
 #define BALANCE_STEERING_PWM_POLARITY 1.0f
 #define BALANCE_STEERING_FEEDFORWARD_PWM_PER_DEG 10.0f
@@ -181,9 +193,20 @@
 #define NAV_TRACKING_LOOKAHEAD_TIME_S 0.55f
 #define NAV_TRACKING_LOOKAHEAD_MIN_M 0.15f
 #define NAV_TRACKING_LOOKAHEAD_MAX_M 0.30f
+/* 高速直道单独放宽前视：1.0 m/s 的直道用 0.50 m，否则纯跟踪增益太高，
+ * 回程会左右摆。弯道里由 pure_pursuit 的 lookahead_curve_max_m 再收回
+ * 0.30 m（当前路径 κ≥1.0 时），避免 U 型弯出口切内线。
+ * 阈值随 SPEED_MAX 一起活动：0.90 对应 SPEED_MAX=1.00（当前），
+ * 若以后把直道上限降到 0.85 以下，阈值要同步降到低于该值，否则直道
+ * 永远拿不到长前视。 */
+#define NAV_TRACKING_LOOKAHEAD_HIGH_SPEED_M 0.50f
+#define NAV_TRACKING_LOOKAHEAD_HIGH_SPEED_THRESHOLD_M_S 0.90f
 /* 目标速度的变化率上限（m/s²）。路径曲率是分段算出来的，速度目标会一跳一跳；
  * 直接给速度环会让车反复加速/刹车，表现就是车身前后晃。0.6 相当于 0.2 s 内
- * 变化 0.12 m/s，够跟上曲率变化，又不会激起俯仰振荡。 */
+ * 变化 0.12 m/s，够跟上曲率变化，又不会激起俯仰振荡。
+ * 注意：这是"目标速度"的限幅，不是车的实际减速度；提前、平缓减速由
+ * NAV_TRACKING_PREVIEW_DECEL_M_S2 的制动包络负责，不要靠把这个值调小来
+ * 压后倾，否则目标降得更慢、车反而更晚刹。 */
 #define NAV_TRACKING_ACCEL_M_S2      0.60f
 /* 终点前的减速曲线：目标速度 ≤ 增益 × 剩余距离（单位 1/s）。
  * 这条曲线的含义：减速度 = 增益 × 当前速度，所以增益就是"打算用多大减速度停车"。
@@ -191,32 +214,59 @@
  * 演进：sqrt 曲线（v≤sqrt(2×0.6×d)）在最后 10 cm 仍允许 0.35 m/s，0.60 m/s 实车
  * 冲了出去；改成线性 1.0/s 后仍然冲——查下来是**硬件**限制：平衡车靠后仰产生
  * 减速度，底部有块板子挡住了倾角，实际可用减速度远小于 0.6 m/s²。
- * 所以这里按"能刹多慢"重新取值：0.6/s 对应最大 0.36 m/s²（0.6 m/s 时）；
- * 现在速度上限 0.40 m/s，从约 0.67 m 外开始收油，到终点前 10 cm 只剩 0.06 m/s。
- * 若实车仍停不住（说明可用减速度还更小），把这个值降到 0.45；
- * 若停车过早起、末段太慢，再往 0.8 试。一次只动这一个数。 */
-#define NAV_TRACKING_END_STOP_GAIN_PER_S 0.60f
+ * 所以这里按"能刹多慢"重新取值：0.6/s 对应最大 0.36 m/s²（0.6 m/s 时）。
+ *
+ * 2026-11-11：**改成 0 = 关闭收油**。比赛计时到过线为止，而路径终点在起跑线
+ * 之后还有约 1.25 m；按 0.6/s，车在离终点 1.67 m 处（还没到线）就开始降速，
+ * 白白损失过线速度，而且实测最深的后倾（pitch -96.2°）就出在这段。关掉后
+ * 整段保持跟踪速度、全速过线，过最后一点再由 finished 锁存把目标压到 0。
+ * 想恢复收油就把它设回 0.60（或 0.45~0.8 之间）。 */
+#define NAV_TRACKING_END_STOP_GAIN_PER_S 0.0f
 /* 判断"已冲过终点"的余量：沿最后一段方向越过终点超过这个距离，就直接
  * 锁存为"已跑完"并停车，避免又掉头回去追终点（实车打转就是这么来的）。 */
 #define NAV_TRACKING_PAST_END_M      0.03f
-/* 速度上限演进：0.20（功能验证）→ 0.40（导航层确认）→ 0.60（2026-10-19 试探）
- * → 0.40（2026-10-24 新测试路径按 0.40 跑）→ 0.60（2026-10-24 回到 0.60 测试）。
- * 0.60 m/s 时前视距离 = 0.55 × 0.6 = 0.33 m，被上限 0.30 m 截住。
- * 弯里按曲率自动降速：目标速度 = 上限 × (R / SLOW_RADIUS)；R=0.5、慢速半径
- * 0.50 时不降速；若把慢速半径调到 0.75，弯里为目标速度的 2/3（约 0.40 m/s）。
- * 上限受 BALANCE_SPEED_TARGET_MAX_MPS（1.0）约束。若弯里开始甩/抖，先考虑调
- * NAV_TRACKING_SLOW_RADIUS_M，而不是直接降直道速度。 */
-#define NAV_TRACKING_SPEED_MAX_M_S   0.60f
+/* 速度上限演进：0.20 → 0.40 → 0.60 → 0.80（2026-11-11 上午）→ 1.00
+ * （2026-11-11 下午，直道）→ 0.85（晚，run25 证明无效后回退 1.00）→
+ * 1.20（晚，run29）→ **1.40**（晚，run31：过线 8.08 s、1.39 m/s）。
+ * run29（1.20）：过线 8.39 s / 1.20、`target_pitch=-97°` 占比 41%→23%；
+ * run31（1.40）：过线 8.08 s / 1.39、桶2 0.259、max|yaw| 2.77、roll 7.71、
+ * pitch 最低 -95.20——比 1.20 快 0.31 s，安全指标全部持平或更好。
+ * 直道提速不伤弯：进弯前目标仍被 CURVE_SPEED_MAX 压住，弯口实际速度由
+ * 刹车能力决定（约 0.85~0.9），所以桶距不变。
+ * 弯里目标由 preview 的 AY_MAX/κ 和上面的 SLOW_RADIUS 几何项取小；
+ * AY_MAX=1.70、SLOW_RADIUS=0.45 时最紧弯约 0.80 m/s，再被
+ * CURVE_SPEED_MAX 压到 0.70；直道 1.40 m/s。
+ * 上限受 BALANCE_SPEED_TARGET_MAX_MPS（**1.4**）约束——改这个上限时两处
+ * 必须一起动，否则速度环输入会被截住。 */
+#define NAV_TRACKING_SPEED_MAX_M_S   1.40f
 #define NAV_TRACKING_SPEED_MIN_M_S   0.15f
-#define NAV_TRACKING_SLOW_RADIUS_M   0.50f
-/* 进弯前按路径曲率限速：在车前方 PREVIEW_M 范围内取路径最大曲率，
- * 目标速度 ≤ sqrt(AY_MAX / kappa)。0 表示关闭。
- * 2026-11-07 的 run09 数据：U 型弯目标 0.60，实际 0.92~1.07，速度环的
- * 后倾目标已经顶到 -5° 上限，靠调 PID 降不下来；只能提前把目标速度降下去。
- * AY_MAX 取 0.60（规划器里是 0.72，这里留一点余量），
- * kappa=2.45 时目标约 0.50 m/s。 */
-#define NAV_TRACKING_PREVIEW_M            0.60f
-#define NAV_TRACKING_PREVIEW_AY_MAX_M_S2  0.60f
+/* 弯道目标上限（2026-11-11）：preview 前方 1.5 m 内检测到 κ≥1.0 的弯时，
+ * 目标速度压到该值，包括弯前接近段；直道仍用 SPEED_MAX=1.40。
+ * 演进：0.80（run21/22）弯区实际 1.00~1.01、yaw 4.63~5.33、cross-track
+ * 0.080~0.089、桶2 0.242~0.250，切内明显 → 降到 0.70（run23/29）实际 0.85、
+ * yaw 2.81~3.25、cross-track 0.065~0.076、桶2 0.257~0.260。
+ * 0.75（run30）试过：弯区实际快约 0.1、过线快 0.22 s，但桶2 掉到 0.247
+ * （物理间隙 4.7 cm），按验收线（≥0.25）未通过 → **回到 0.70**。
+ * run31（0.70 + 直道 1.40）桶2 0.259，说明直道提速不吃弯的余量。0 = 关闭。 */
+#define NAV_TRACKING_CURVE_SPEED_MAX_M_S 0.70f
+/* 几何曲率限速的慢速半径：R<此值时 v=speed_max*(R/SLOW_RADIUS)。
+ * 2026-11-11 从 0.50 降到 0.45，让最紧弯的几何限速不低于 preview 的 0.8；
+ * 否则 speed_max=1.0 时 R≈0.376 的桶1会被几何项压到 0.75。 */
+#define NAV_TRACKING_SLOW_RADIUS_M   0.45f
+/* 进弯前按路径曲率限速：2026-11-11 改为按"制动距离"预览。
+ * 在车前方 PREVIEW_M=1.50 m 内对每个路径点算：
+ *   v_curve   = sqrt(AY_MAX / kappa)          该点曲率允许的弯速；
+ *   v_allowed = sqrt(v_curve^2 + 2*DECEL*s)   从该点反推的当前允许速度；
+ * 取所有点的最小值。DECEL=0.30 m/s² 是给速度环的平缓减速度，避免后倾顶到
+ * -5° 限位、底板触地；PREVIEW_M=1.50 m 覆盖 1.0 m/s 降到 0.7 m/s
+ * 所需的约 0.85 m 制动距离。PREVIEW_M 或 AY_MAX 为 0 时关闭；DECEL 为 0 时
+ * 退回旧行为（预览范围内直接按最大曲率弯速，偏保守）。
+ * AY_MAX=1.70：最紧弯 κ≈2.45~2.66 时计算的弯速约 0.80~0.83 m/s，
+ * 但 CURVE_SPEED_MAX=0.70 会把整段弯区压到 0.7；2026-11-11 run21/22
+ * 弯道实际仍到 1.2~1.4、yaw 5 rad/s、roll 22°，所以先降弯速目标。 */
+#define NAV_TRACKING_PREVIEW_M            1.50f
+#define NAV_TRACKING_PREVIEW_AY_MAX_M_S2  1.70f
+#define NAV_TRACKING_PREVIEW_DECEL_M_S2   0.30f
 #define NAV_TRACKING_GOAL_RADIUS_M   0.10f
 #define VEHICLE_ARM_PITCH_MAX_DEG    10.0f
 #define VEHICLE_SUPPORT_ARM_PITCH_MAX_DEG 4.0f

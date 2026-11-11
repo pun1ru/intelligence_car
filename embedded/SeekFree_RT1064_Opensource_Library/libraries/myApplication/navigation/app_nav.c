@@ -83,19 +83,25 @@ void app_nav_init(app_nav_state_t *state)
     }
 
     state->config.lookahead_m = NAV_TRACKING_LOOKAHEAD_M;
+    state->config.lookahead_curve_max_m = NAV_TRACKING_LOOKAHEAD_MAX_M;
     state->config.speed_max_m_s = NAV_TRACKING_SPEED_MAX_M_S;
     state->config.speed_min_m_s = NAV_TRACKING_SPEED_MIN_M_S;
     state->config.slow_radius_m = NAV_TRACKING_SLOW_RADIUS_M;
     state->config.preview_m = NAV_TRACKING_PREVIEW_M;
     state->config.ay_max_m_s2 = NAV_TRACKING_PREVIEW_AY_MAX_M_S2;
+    state->config.preview_decel_m_s2 = NAV_TRACKING_PREVIEW_DECEL_M_S2;
+    state->config.curve_speed_max_m_s = NAV_TRACKING_CURVE_SPEED_MAX_M_S;
     state->config.goal_radius_m = NAV_TRACKING_GOAL_RADIUS_M;
     pure_pursuit_init(&state->pursuer);
     state->command = (app_nav_command_t){0};
     state->enabled = (NAV_TRACKING_ENABLE_DEFAULT != 0U) ? 1U : 0U;
     state->paused = 0U;
     state->finished_latched = 0U;
-    /* 起始按最高速估前视距离，起步时不会因为速度还是 0 而只看眼前一点点 */
-    state->last_speed_m_s = state->config.speed_max_m_s;
+    /* 起步从 0 按 NAV_TRACKING_ACCEL_M_S2 加速；前视距离另有
+     * NAV_TRACKING_LOOKAHEAD_MIN_M=0.15 m 兜底，不会只看眼前一点点。
+     * 若按最高速初始化，第一拍目标就是 speed_max，preview 的弯速目标会被
+     * 加速度限幅从最高速慢慢往下拉，实车先冲到约 1.0 m/s 再急刹。 */
+    state->last_speed_m_s = 0.0f;
 }
 
 void app_nav_set_enabled(app_nav_state_t *state, uint8_t enabled)
@@ -113,7 +119,7 @@ void app_nav_set_enabled(app_nav_state_t *state, uint8_t enabled)
         pure_pursuit_init(&state->pursuer);
         state->paused = 0U;
         state->finished_latched = 0U;
-        state->last_speed_m_s = state->config.speed_max_m_s;
+        state->last_speed_m_s = 0.0f;
     }
 }
 
@@ -154,7 +160,7 @@ void app_nav_reset(app_nav_state_t *state)
         state->command = (app_nav_command_t){0};
         state->paused = 0U;
         state->finished_latched = 0U;
-        state->last_speed_m_s = state->config.speed_max_m_s;
+        state->last_speed_m_s = 0.0f;
     }
 }
 
@@ -164,6 +170,7 @@ void app_nav_step(app_nav_state_t *state, const app_pose_t *pose, float dt_s)
     uint16_t count;
     const pure_pursuit_point_t *points;
     float lookahead;
+    float lookahead_max;
     float speed_limit;
     float delta;
     float delta_max;
@@ -211,9 +218,19 @@ void app_nav_step(app_nav_state_t *state, const app_pose_t *pose, float dt_s)
     {
         lookahead = NAV_TRACKING_LOOKAHEAD_MIN_M;
     }
-    if (lookahead > NAV_TRACKING_LOOKAHEAD_MAX_M)
+    /* 弯区目标被 CURVE_SPEED_MAX 压到 0.7，前视仍用 0.30 m；
+     * 只有目标进入高速直道（≥0.90 m/s）才放宽到 0.50 m。回程 1.0 m/s
+     * 时 0.30 m 前视的纯跟踪增益太高，实测 heading 有 ±15°、yaw rate
+     * ±3 rad/s 的左右摆。阈值要跟着 SPEED_MAX 走，直道上限降到 0.90 以下时
+     * 必须同步下调，否则这条分支永远进不去。 */
+    lookahead_max = NAV_TRACKING_LOOKAHEAD_MAX_M;
+    if (state->last_speed_m_s >= NAV_TRACKING_LOOKAHEAD_HIGH_SPEED_THRESHOLD_M_S)
     {
-        lookahead = NAV_TRACKING_LOOKAHEAD_MAX_M;
+        lookahead_max = NAV_TRACKING_LOOKAHEAD_HIGH_SPEED_M;
+    }
+    if (lookahead > lookahead_max)
+    {
+        lookahead = lookahead_max;
     }
     state->config.lookahead_m = lookahead;
 
@@ -264,14 +281,20 @@ void app_nav_step(app_nav_state_t *state, const app_pose_t *pose, float dt_s)
     else
     {
         /* 终点减速：允许速度与剩余距离成正比（v ≤ gain × 剩余距离），到点降到 0。
-         * 这一步不受 speed_min 的下限约束——那是给弯道用的，停车必须能停。 */
-        speed_limit = NAV_TRACKING_END_STOP_GAIN_PER_S *
-                      app_nav_remaining_m(points, count,
-                                          state->pursuer.index,
-                                          pose->x_m, pose->y_m);
-        if (speed_limit < state->command.target_speed_m_s)
+         * 这一步不受 speed_min 的下限约束——那是给弯道用的，停车必须能停。
+         * gain <= 0 表示关闭收油：整段保持跟踪速度，全速过线。当前比赛计时到过线
+         * 为止，终点线之后还有约 1.25 m 余量（缓冲垫），提前收油只会白白损失时间；
+         * 过最后一点后仍由下面的 finished 锁存把目标压到 0。 */
+        if (NAV_TRACKING_END_STOP_GAIN_PER_S > 0.0f)
         {
-            state->command.target_speed_m_s = speed_limit;
+            speed_limit = NAV_TRACKING_END_STOP_GAIN_PER_S *
+                          app_nav_remaining_m(points, count,
+                                              state->pursuer.index,
+                                              pose->x_m, pose->y_m);
+            if (speed_limit < state->command.target_speed_m_s)
+            {
+                state->command.target_speed_m_s = speed_limit;
+            }
         }
 
         /* 加速度限幅：曲率是分段算的，速度目标会一跳一跳；直接下发会让车

@@ -16,8 +16,13 @@
  * 工作原理：先在路径上找到离车最近的点，再从那里沿路径往前量 lookahead_m
  * 得到"前视点"，让车头朝着它走。前视距离越大走线越平缓、越小贴线越紧；
  * 曲率越大越减速。除了按当前航向误差估曲率，还会看前方 preview_m 范围内
- * 路径的最大曲率并提前限速（见 pure_pursuit_config_t），避免车到了弯里
- * 才发现要减速、而速度环的后倾权限已经用满。
+ * 的路径并提前限速：对每个前方点算该点曲率允许的弯速
+ * v_curve = sqrt(ay_max / kappa)，再按匀减速反推当前允许速度
+ * v_allowed = sqrt(v_curve^2 + 2 * preview_decel * s)，取最小值。
+ * 这样直道会提前、平缓地减速；弯里当前点的曲率本身就把速度压低，不会像
+ * "看到弯就取最大曲率"那样过度减速。另可配 curve_speed_max_m_s：preview
+ * 内检测到 κ≥1.0 的弯时，把目标压到该上限（当前 0.7 m/s），直道仍用
+ * speed_max（当前 1.0 m/s）。κ=1.0 的阈值避免把回程的缓弯误判成弯。
  * 剩余路径不足一个前视距离时，前视点沿最后一段方向延伸到终点之外，这样车
  * 是"顺着末段方向"进终点，而不是斜插到终点再回正。
  */
@@ -31,11 +36,17 @@ typedef struct
 typedef struct
 {
     float lookahead_m;     /* 前视距离（沿路径量），典型 0.25~0.60 m */
+    float lookahead_curve_max_m; /* 当前路径曲率大时前视的额外上限；0 = 不限制。
+                                  * 用于高速直道放宽前视（0.50 m）但弯道仍保持短前视
+                                  * （0.30 m），避免 U 型弯出口切内线。 */
     float speed_max_m_s;   /* 直线段速度上限 */
     float speed_min_m_s;   /* 大曲率时的速度下限。平衡车靠速度维持直立，不能给 0 */
     float slow_radius_m;   /* 曲率半径小于此值开始减速，典型 0.3~0.8 m */
-    float preview_m;       /* 前方曲率预览距离；0 = 关闭预览限速 */
+    float preview_m;       /* 前方制动距离预览距离；0 = 关闭预览限速 */
     float ay_max_m_s2;     /* 预览限速允许的横向加速度；0 = 关闭 */
+    float preview_decel_m_s2; /* 预览制动距离用的减速度；0 = 只按弯速（旧行为） */
+    float curve_speed_max_m_s; /* 弯道目标上限；0 = 不限。仅在 preview 内检测到
+                                * 弯（κ≥阈值）时生效，直道仍用 speed_max */
     float goal_radius_m;   /* 距最后一个点小于此值即认为跑完 */
 } pure_pursuit_config_t;
 

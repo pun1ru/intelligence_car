@@ -28,7 +28,7 @@
 C26/C27 双开时进入校准模式；C12 采样校准，C13 重置当前姿态滤波器。轮速测试由控制任务每 10 ms 调用 `app_control_step`：按住 C15 测左轮、按住 C14 测右轮，有符号正 PWM 经 `WHEEL_*_PWM_FORWARD_LEVEL=0` 将对应 DIR 设为低电平。控制器根据独立读取的增量编码器计数和轮系尺寸，按轮速绝对值闭环跟踪 `MOTOR_TEST_TARGET_SPEED_MPS=1.0 m/s`；PWM 上限为 `MOTOR_TEST_MAX_PWM_DUTY=5000/10000`，轮速环增益为 `WHEEL_SPEED_KP=5000`、`KD=100`。松开对应按键或退出双开模式，该轮立即归零并重置 PID。C26/C27 只开一个时同样输出零 PWM。
 
 正常模式中 C14 申请平衡、C13 申请导航、C15 保护；串口可请求相同状态并保存速度、yaw 目标，500 ms 无合法帧后锁存保护。导航目前只维护位姿估计，不执行路径动作：`decision_task` 每 10 ms 按 `myAlgorithm/odometry` 积分编码器里程与 yaw，进入导航时以当前位置和航向为原点，详见 [车体约定](VEHICLE_CONVENTIONS.md)。姿态算法依据实际 IMU 样本间隔积分；显示 roll 的符号已按 `+X` 观察方向修正。
-The steering defaults are `Kp=30`, `Ki=2`, `Kd=0`, with a separate angle
+The steering defaults are `Kp=30`, `Ki=2`, `Kd=2`, with a separate angle
 feedforward default of `10 PWM/deg`. The steering feedforward is the shortest
 Yaw error multiplied by this gain. The control loop wraps
 the target minus measured Yaw into `[-180, 180]`, so crossing the angle
@@ -48,12 +48,47 @@ gain.
 目标航向），`control_task` 每 5 ms 取快照传给 `app_control_step`。接管规则如下：
 
 目标速度由 `pure_pursuit` 取两项较小值：① 当前前视几何估出的曲率对应的速度
-（原有逻辑）；② 车前方 `NAV_TRACKING_PREVIEW_M`（默认 0.60 m）内路径最大
-曲率对应的 `v = sqrt(NAV_TRACKING_PREVIEW_AY_MAX_M_S2 / kappa)`（2026-11-07
-加入，默认 `AY_MAX=0.60`）。第二项用于**提前减速**：2026-11-07 的实车日志
-（`nav_20261107_190625_run09.csv`）显示 U 型弯里速度环的后倾目标已经顶到
-`-5 deg` 上限（目标 pitch `-97 deg`），实际速度仍到 0.92~1.07 m/s；等到
-航向误差变大再降速已经来不及。预览限速把弯前目标压到约 0.50 m/s。
+（原有逻辑）；② 车前方 `NAV_TRACKING_PREVIEW_M`（当前 1.50 m）内的**制动距离
+包络**。包络对当前点及前方每个路径点算该点曲率允许的弯速
+`v_curve = sqrt(NAV_TRACKING_PREVIEW_AY_MAX_M_S2 / kappa)`，再按匀减速反推
+当前允许速度 `v_allowed = sqrt(v_curve^2 + 2 × NAV_TRACKING_PREVIEW_DECEL_M_S2 × s)`
+（`s` 为到该点的路径弧长），取所有点的最小值。当前值
+`AY_MAX=1.70 m/s²`、`DECEL=0.30 m/s²`；κ=2.45~2.66 的 AY 弯速约 0.80 m/s，
+再被 `CURVE_SPEED_MAX=0.70` 压到 0.70；直道 1.40 m/s。
+
+另外，`NAV_TRACKING_CURVE_SPEED_MAX_M_S` 在 preview 内检测到 κ≥1.0 的
+弯时把目标压到该值（包括弯前接近段）；κ=1.0 的阈值避免把回程的缓弯误判成弯。
+因此当前策略是“弯区 0.70、直道 1.40”，同时保留 AY/κ 和制动距离包络作为弯内
+更紧的限速。2026-11-11 的 `run21/22`（弯区 0.80）弯道 max |yaw rate| 5.33/4.63、
+cross-track 0.080~0.089、桶2 最近 0.242~0.250；`run23/24/29`（弯区 0.70）降到
+3.25/2.99/2.81、cross-track 0.065~0.076、桶2 0.257~0.260，所以 0.80 已证伪。
+弯区实际速度 ≈ 目标 +0.15（0.70 → 0.85）。中间试过 **0.75**（run30）：弯区实际
+快约 0.1、过线快 0.22 s，但桶2 从 0.260 掉到 **0.247**（物理间隙 4.7 cm），按验收
+线未通过，已回到 0.70。
+
+直道上限 2026-11-11 晚曾由 **1.00 → 0.85** 试过一轮，**已回退**：`run24`
+回程 target 1.00 实际 1.2~1.5，`target_pitch` 41% 时间钉在 -97° 后倾限幅，
+实测减速只有约 0.25 m/s²（加速 0.6+）。降到 0.85 的 `run25` 回程实际
+**1.37/1.57**，与 1.00 时的 1.33/1.49 无差别，`target_pitch` 仍 100% 钉在
+-97°，跟踪误差反而 +0.32→+0.52，pitch 最低 -96.18、roll 7.64。结论：
+**回程实际速度由 U 型弯出口动能 + 刹车能力决定，不是直道 target**，
+降 target 没有收益。之后把直道上限依次提到 **1.20**（run29：过线 8.39 s、1.20 m/s，
+`target_pitch=-97°` 占比 41%→23%）和 **1.40**（run31：过线 **8.08 s、1.39 m/s**，
+桶2 0.259、max|yaw| 2.77、roll 7.71、pitch 最低 -95.20，全部持平或更好）。
+`BALANCE_SPEED_TARGET_MAX_MPS` 必须同步（现为 1.4），否则速度环输入会被它截住。
+速度提上去后目标是接近实际速度、减少长期顶在 -97° 的时间；弯道仍由
+`CURVE_SPEED_MAX` 压住。
+
+这样直道会提前、平缓地降速，不会像旧版“看到弯就按最大曲率限速”那样一进入
+预览范围就把目标砍到弯速；弯里当前点的曲率自然压低速度，远处更急的弯仍会
+按制动距离提前限速。`NAV_TRACKING_PREVIEW_DECEL_M_S2=0` 时退回旧行为。
+2026-11-07 的 `run09` 显示 U 型弯速度环后倾目标已顶到 `-5 deg`、实际仍
+0.92~1.07 m/s；2026-11-11 的实车确认碰地发生在**减速后倾**，不是转弯侧倾，
+所以先把弯速从 0.54 提高到 0.8，减少进弯前大刹车，而不是继续压低弯速；
+2026-11-11 的 `run23/24` 又把弯速从 0.80 回落到 0.70，因为 0.80 时弯道
+yaw/cross-track 明显更大（见上）。同时
+`app_nav` 的起步速度状态从 0 开始斜坡，否则第一拍目标仍是 `speed_max`，
+包络的低目标会被加速度限幅从高速慢慢往下拉。
 
 | 条件 | 控制环跟随的目标 | 转向环 |
 | --- | --- | --- |
@@ -96,8 +131,10 @@ gain.
 
 安全行为刻意选择"松手保持"而不是"进保护"：**定位失效时车继续原地平衡，只是不再
 跟着路线走**（保护会直接断电，平衡车会摔倒）。姿态失效、跌倒、串口失联仍由原有
-保护逻辑接管。走到路径终点后 `app_nav` 把目标速度压到 0、航向保持路径末段方向，
-车会停在原地保持平衡，而不是继续往前冲。
+保护逻辑接管。**终点前不再收油**（`NAV_TRACKING_END_STOP_GAIN_PER_S=0`，2026-11-11）：
+整段保持跟踪速度、全速过线，因为计时到过线为止，而路径终点在线后还有约 1.25 m
+余量。走到路径最后一点后 `app_nav` 仍由 `finished` 锁存把目标速度压到 0、航向保持
+路径末段方向，车会在终点后停住，而不是继续往前冲。
 
 Support mode forces the steering loop off and clears its integral. When Support
 returns to Balance, the state task seeds the target Yaw from the current measured
