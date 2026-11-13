@@ -1,8 +1,9 @@
-"""导出：CSV、JSON、STM32 C 数组、与当前固件兼容的 {x,y} 路径表片段。
+"""导出：CSV、JSON、STM32 C 数组、与当前固件兼容的 {x,y,surface} 路径表片段。
 
 TrajectoryPoint 单位：x/y 为 m，yaw 为**度**（逆时针为正，0°=发车时车头方向，与
 docs/VEHICLE_CONVENTIONS.md 一致），curvature 为 1/m，velocity 为 m/s。
-当前固件的 pure_pursuit 只读 x、y；其余字段先留给后续跟踪器使用。
+当前固件的 pure_pursuit 只用 x、y 做几何和限速；surface 随点保存但暂未改变
+控制行为，yaw/curvature/velocity 也尚未使用。
 """
 from __future__ import annotations
 
@@ -146,10 +147,12 @@ def nav_path_snippet(plan: Plan) -> str:
     """与固件 app_nav_path.c 的 nav_path_points[] 同格式；上位机的解析器可直接识别。
     只导出到过线点之后的尾段（尾段让车越过发车线，与现有测试路径一致）。"""
     rows = table(plan)
+    codes = [SURFACE_CODE[c] for c in surface_codes(plan)]
     lines = ["static const pure_pursuit_point_t nav_path_points[] =", "{"]
     for i, row in enumerate(rows):
         comma = "," if i + 1 < len(rows) else " "
-        lines.append("    {%.3ff, %.3ff}%s" % (row[0], row[1], comma))
+        lines.append("    {%.3ff, %.3ff, %dU}%s" %
+                     (row[0], row[1], codes[i], comma))
     lines.append("};")
     return "\n".join(lines) + "\n"
 

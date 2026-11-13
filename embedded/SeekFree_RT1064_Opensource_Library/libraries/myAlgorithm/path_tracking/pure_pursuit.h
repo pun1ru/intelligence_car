@@ -26,12 +26,20 @@
  * 回程的缓弯误判成弯。
  * 剩余路径不足一个前视距离时，前视点沿最后一段方向延伸到终点之外，这样车
  * 是"顺着末段方向"进终点，而不是斜插到终点再回正。
+ *
+ * 每个路径点还带一个 surface 字段：0 = 地板，1 = 草地。当前 pure_pursuit
+ * 只保存该字段、不读取它，控制行为与纯 x/y 路径完全相同；草地策略后续再接入。
  */
+
+/* 路径点地面类型。 */
+#define PURE_PURSUIT_SURFACE_FLOOR 0U
+#define PURE_PURSUIT_SURFACE_GRASS 1U
 
 typedef struct
 {
     float x_m;
     float y_m;
+    uint8_t surface;  /* PURE_PURSUIT_SURFACE_*；当前尚未参与控制 */
 } pure_pursuit_point_t;
 
 typedef struct

@@ -247,6 +247,7 @@ class SurfaceTests(unittest.TestCase):
         self.assertEqual(fingerprint(a), fingerprint(b))
 
     def test_export_marks_surface_per_point(self):
+        import re
         pl = plan(self.p)
         codes = surface_codes(pl)
         self.assertEqual(len(codes), len(pl.resampled.x))
@@ -258,6 +259,10 @@ class SurfaceTests(unittest.TestCase):
         self.assertEqual(len(vals), len(codes))
         self.assertEqual(vals, [SURFACE_CODE[c] for c in codes])
         self.assertIn("unsigned char trajectory_surface", header)
+        snippet_vals = [int(v) for v in re.findall(
+            r"\{\s*-?\d+(?:\.\d+)?f\s*,\s*-?\d+(?:\.\d+)?f\s*,\s*(\d+)[uU]\s*\}",
+            nav_path_snippet(pl))]
+        self.assertEqual(snippet_vals, [SURFACE_CODE[c] for c in codes])
 
 
 class PipelineTests(unittest.TestCase):
@@ -336,12 +341,17 @@ class ExportTests(unittest.TestCase):
     def test_nav_snippet_parsed_by_upper_parser(self):
         """与上位机 upper/main.py 的解析正则一致，能被直接识别。"""
         import re
-        pattern = re.compile(r"\{\s*(-?\d+(?:\.\d+)?)f\s*,\s*(-?\d+(?:\.\d+)?)f\s*\}")
+        pattern = re.compile(
+            r"\{\s*(-?\d+(?:\.\d+)?)f\s*,\s*(-?\d+(?:\.\d+)?)f\s*"
+            r"(?:,\s*([^,}]+)\s*)?\}")
         text = nav_path_snippet(self.plan)
         start = text.find("nav_path_points[]")
         end = text.find("};", start)
         pts = pattern.findall(text[start:end])
         self.assertEqual(len(pts), len(self.plan.resampled.x))
+        self.assertEqual([int(surface.rstrip("uU") or 0)
+                          for _, _, surface in pts],
+                         [SURFACE_CODE[c] for c in surface_codes(self.plan)])
 
     def test_export_files(self):
         with tempfile.TemporaryDirectory() as d:

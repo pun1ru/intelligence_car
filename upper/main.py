@@ -40,12 +40,13 @@ BAUD = 115200
 NAV_LOG_TAIL_S = 3.0
 
 # 参考路径直接从车端路径表读，避免上位机再抄一份、两边改不同步。
-# 只认 `nav_path_points[] = {...}` 这一段的 {x f, y f} 形式。
+# 只认 `nav_path_points[] = {...}` 这一段的 {x f, y f[, surface]} 形式。
 PATH_SOURCE = (Path(__file__).resolve().parent.parent / "embedded" /
                "SeekFree_RT1064_Opensource_Library" / "libraries" /
                "myApplication" / "navigation" / "app_nav_path.c")
 PATH_POINT_PATTERN = re.compile(
-    r"\{\s*(-?\d+(?:\.\d+)?)f\s*,\s*(-?\d+(?:\.\d+)?)f\s*\}")
+    r"\{\s*(-?\d+(?:\.\d+)?)f\s*,\s*(-?\d+(?:\.\d+)?)f\s*"
+    r"(?:,\s*[^,}]+\s*)?\}")
 PATH_TABLE_PATTERN = re.compile(
     r"static const pure_pursuit_point_t nav_path_points\[\]\s*=")
 PATH_SWITCH_PATTERN = re.compile(
@@ -73,6 +74,7 @@ def load_reference_path() -> list[tuple[float, float]]:
     end = text.find("};", start)
     if end < 0:
         return []
+    # 绘图只使用 x/y；surface 是车端控制信息，解析时兼容省略或写宏名。
     return [(float(x), float(y))
             for x, y in PATH_POINT_PATTERN.findall(text[start:end])]
 

@@ -113,7 +113,7 @@ run_pathplanning.bat run my.json --out D:\out   # 规划并导出（验证未通
 | 文件 | 内容 | 谁用 |
 | --- | --- | --- |
 | `trajectory.h` / `trajectory.c` | `TrajectoryPoint{float x,y,yaw,curvature,velocity;}` 的 `const` 数组 `trajectory_points[]`，点数/过线点序号/点距/指纹宏，以及单独的 `trajectory_surface[]`（0=平整、1=草地） | 固件（方式 B） |
-| `nav_path_points.inc` | 与固件现有路径表同格式的 `{x,y}` 表 | 固件（方式 A）、上位机显示 |
+| `nav_path_points.inc` | 与固件现有路径表同格式的 `{x,y,surface}` 表（surface 0=地板、1=草地） | 固件（方式 A）、上位机显示 |
 | `trajectory.csv` / `.json` | 全部点、验证报告、工程参数、指纹 | 复盘、留档 |
 | `analysis.png` | 轨迹与锥桶安全区、曲率、速度、加速度、jerk、轮速（命令行还会有 `time.png`） | 看图 |
 
@@ -121,19 +121,23 @@ run_pathplanning.bat run my.json --out D:\out   # 规划并导出（验证未通
 
 ## 6. 接入嵌入式工程
 
-### 6.1 现状：固件只认 `{x, y}`
+### 6.1 现状：固件路径点含 `{x, y, surface}`
 
 当前路径表在 `libraries/myApplication/navigation/app_nav_path.c`：
 
 ```c
-static const pure_pursuit_point_t nav_path_points[] =   /* pure_pursuit_point_t = { float x_m; float y_m; } */
+static const pure_pursuit_point_t nav_path_points[] =
+/* pure_pursuit_point_t = { float x_m; float y_m; uint8_t surface; } */
 {
-    {0.000f, 0.000f},
+    {0.000f, 0.000f, PURE_PURSUIT_SURFACE_FLOOR},
     ...
 };
 ```
 
-`app_nav_path_count()` / `app_nav_path_points()` 把它交给 `app_nav`，再传给 `pure_pursuit_step`。**固件只读 x、y**：目标速度由跟踪器自己按几何曲率估算（再叠加终点收油和 0.6 m/s² 加速度限幅），目标航向由"车指向前视点"算出，转向没有曲率前馈。所以导出的 `yaw / curvature / velocity` **目前不会被使用**。
+`app_nav_path_count()` / `app_nav_path_points()` 把它交给 `app_nav`，再传给 `pure_pursuit_step`。**固件当前只用 x、y 做跟踪**：目标速度由跟踪器自己按几何曲率估算（再叠加终点收油和 0.6 m/s² 加速度限幅），目标航向由"车指向前视点"算出，转向没有曲率前馈。`surface` 已随点保存（0=地板、1=草地），但草地控制逻辑尚未实现；导出的 `yaw / curvature / velocity` 也仍不会被使用。
+
+旧的两字段 `{x,y}` 路径表仍能编译，C 会把缺省字段初始化为 0；新导出统一写
+`{x, y, 0U}` 或 `{x, y, 1U}`，建议直接替换成新格式，避免"默认值"被误认为已标草地。
 
 ### 6.2 方式 A：直接替换路径表（不改任何 C 代码）
 
@@ -150,7 +154,7 @@ static const pure_pursuit_point_t nav_path_points[] =   /* pure_pursuit_point_t 
 - 终点就是表里最后一个点（制动尾段末端）。固件走到那里会停下，收油规则是 `v ≤ NAV_TRACKING_END_STOP_GAIN_PER_S × 剩余距离`（当前增益 0.6/s，见 `general_define.h`），即从离终点 `v_max / 增益` 处开始降速（`v_max = 0.6 m/s` 时约 1 m）。表里最后一个点在起跑线之后 0.45 m 左右，所以车过起跑线时**已经在减速**，**规划里的"过线不停车"目前不会生效**。
 - 点距 0.05 m，固件前视 0.15~0.30 m，满足"前视不小于 2 倍点距"。
 
-### 6.3 方式 B：把 `{x,y}` 扩展成五维数组 `TrajectoryPoint`
+### 6.3 方式 B：把路径点扩展成五维数组 `TrajectoryPoint`
 
 对应关系：
 
@@ -161,13 +165,17 @@ static const pure_pursuit_point_t nav_path_points[] =   /* pure_pursuit_point_t 
 | （没有） | `TrajectoryPoint.yaw` | 度，路径切线方向，坐标系与固件路径坐标一致 |
 | （没有） | `TrajectoryPoint.curvature` | 1/m，左转为正 |
 | （没有） | `TrajectoryPoint.velocity` | m/s，规划的目标速度 |
-| （没有） | `trajectory_surface[i]` | 0 = 平整，1 = 草地，与点下标一一对应 |
+| `pure_pursuit_point_t.surface` | `trajectory_surface[i]` | 0 = 地板，1 = 草地，与点下标一一对应 |
 
-**这一步要改嵌入式代码，我没有改**，下面是接入步骤与示意代码。示意代码已用 Keil 的 armclang（`-mcpu=cortex-m7 -std=c99 -Wall -Wextra`，和固件同工具链）编译通过、0 告警；**但没有链接进整个固件，也没有上板**。改之前请读 `docs/ARCHITECTURE.md`、`docs/C_CODE_STYLE.md`。
+当前只完成了 `pure_pursuit_point_t.surface` 的字段和路径表/导出/解析链路；
+`yaw / curvature / velocity` 前馈与 `trajectory.c` 接入仍需下面的方式 B。示意代码
+已用 Keil 的 armclang（`-mcpu=cortex-m7 -std=c99 -Wall -Wextra`，和固件同工具链）
+编译通过、0 告警；**但没有链接进整个固件，也没有上板**。改之前请读
+`docs/ARCHITECTURE.md`、`docs/C_CODE_STYLE.md`。
 
 **第 1 步：把文件加进工程。** 把 `trajectory.h/.c` 放到 `libraries/myApplication/navigation/`，在 `project/mdk/rt1064.uvprojx` 对应分组加入 `trajectory.c`，并保证 include path 能找到 `trajectory.h`（新文件不会自动进 Keil 构建）。
 
-**第 2 步：用适配层喂给现有算法。** `pure_pursuit` 要的是 `pure_pursuit_point_t` 数组，所以最小改动是把 `x、y` 拷到一个 RAM 数组（163 点约 1.3 KB），算法一行不用动。下面的代码替换 `app_nav_path.c` 里原来的表和两个函数（`APP_NAV_PATH_DEFINED` 一并删掉，`app_nav_path_count()` 不再用 `sizeof`）：
+**第 2 步：用适配层喂给现有算法。** `pure_pursuit` 要的是 `pure_pursuit_point_t` 数组，所以最小改动是把 `x、y、surface` 拷到一个 RAM 数组（163 点约 2.0 KB），算法一行不用动。下面的代码替换 `app_nav_path.c` 里原来的表和两个函数（`APP_NAV_PATH_DEFINED` 一并删掉，`app_nav_path_count()` 不再用 `sizeof`）：
 
 ```c
 #include "app_nav_path.h"
@@ -190,6 +198,7 @@ static void app_nav_path_prepare(void)
     {
         nav_path_xy[index].x_m = trajectory_points[index].x;
         nav_path_xy[index].y_m = trajectory_points[index].y;
+        nav_path_xy[index].surface = trajectory_surface[index];
     }
     nav_path_ready = 1U;
 }

@@ -16,7 +16,7 @@
 
 代码：`myAlgorithm/path_tracking/pure_pursuit.c`、`myApplication/navigation/app_nav.c`、`app_nav_path.c`；参数在 `project/user/inc/general_define.h`。
 
-- 路径是编译进固件的折线表 `nav_path_points[]`，只有 `(x,y)`，没有速度、曲率、航向、赛道类型。
+- 路径是编译进固件的折线表 `nav_path_points[]`，当前有 `(x,y,surface)`；surface 只作元数据，尚无速度、曲率、航向前馈或草地控制差异。
 - 坐标系：进入导航时车位置为原点，车头为 0°，`+X` 向前、`+Y` 向左，航向逆时针为正，单位为度。
 - 跟踪：在 `state->index` 之后对全部剩余顶点找最近点；沿路径量前视距离并在段内插值；目标航向为车指向前视点的方向。
 - 前视距离 `L=0.55 s×上一拍目标速度`，限幅 `[0.15, 0.30] m`。
@@ -70,7 +70,7 @@ pathplanning/
 │   ├── speed_opt.py   z 序列 LP/SLP（含 jerk）
 │   ├── alternate.py   交替优化与接受判据
 │   ├── validate.py    碰撞、动力学、闭环（跟踪器仿真）验证
-│   └── export.py      CSV、JSON、C 数组、app_nav_path 兼容 {x,y} 片段
+│   └── export.py      CSV、JSON、C 数组、app_nav_path 兼容 {x,y,surface} 片段
 ├── viz/               Matplotlib 绘图（只读 planner 的结果）
 ├── cli.py             命令行入口
 └── tests/             pytest
@@ -97,7 +97,7 @@ pathplanning/
 
 - `TrajectoryPoint{float x,y,yaw,curvature,velocity;}`，单位 m、rad、m/s、1/m；`yaw` 展开连续、逆时针为正、坐标系与 `VEHICLE_CONVENTIONS.md` 一致。注意嵌入式导航内部航向用**度**，接入时在 `app_nav` 边界换算，不要在结构体里混用。
 - 同时导出 `trajectory.h/.c`：`const TrajectoryPoint trajectory_points[]`、`TRAJECTORY_POINT_COUNT`、点距、版本/指纹，数组放 `const`（RT1064 flash）。8 m 路径、0.05 m 点距约 160 点 ×20 B ≈ 3 KB。
-- 兼容当前固件：另导出 `{x f, y f}` 片段，格式与 `app_nav_path.c` 的 `nav_path_points[]` 一致，上位机 `upper/main.py` 靠 `nav_path_points[]` 文本解析，可直接显示。
+- 兼容当前固件：另导出 `{x f, y f, surface}` 片段，格式与 `app_nav_path.c` 的 `nav_path_points[]` 一致；上位机 `upper/main.py` 靠 `nav_path_points[]` 文本解析，第三字段可省略或写宏名，绘图只取 x/y。
 - 本阶段**不修改**嵌入式代码；速度/曲率/yaw 字段当前固件不会使用，只有 `x,y` 生效。
 
 ## 4. 缺失参数与约束（需要你确认）
@@ -129,7 +129,7 @@ pathplanning/
 | 6 | z 序列 LP/SLP + jerk | 全部约束违反 < 1e-6；`T` 不劣于扫描解；jerk 满足上限 |
 | 7 | 交替优化 | `T` 单调不增或回退；有迭代上限与收敛判据 |
 | 8 | 验证与闭环仿真 | 碰撞为 0；闭环最大横向偏差小于所留余量；Python 跟踪器与 C 测试向量对拍一致 |
-| 9 | 导出与绘图 | `gcc` 编译导出的 C 并回读与 CSV 一致；`{x,y}` 片段被 `upper/main.py` 解析；图含 `prompt.md` 要求的全部曲线 |
+| 9 | 导出与绘图 | `gcc` 编译导出的 C 并回读与 CSV 一致；`{x,y,surface}` 片段被 `upper/main.py` 解析；图含 `prompt.md` 要求的全部曲线 |
 
 通用验收：同一输入结果可复现；时间优化后严格快于"最短路径 + 曲率限速"基线，并用图和数值展示（不能等同最短路径）。
 

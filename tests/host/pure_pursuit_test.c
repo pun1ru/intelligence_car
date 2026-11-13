@@ -68,20 +68,38 @@ static pure_pursuit_config_t test_config(void)
 /* 沿 +X 的直线路径 */
 static const pure_pursuit_point_t straight_path[] =
 {
-    {0.0f, 0.0f}, {1.0f, 0.0f}, {2.0f, 0.0f}, {3.0f, 0.0f}
+    {0.0f, 0.0f, 0U}, {1.0f, 0.0f, 0U},
+    {2.0f, 0.0f, 0U}, {3.0f, 0.0f, 0U}
 };
 
 /* 沿 +X、但整条路径偏 +Y（左侧）0.5 m，用来检查横向偏差的符号 */
 static const pure_pursuit_point_t offset_path[] =
 {
-    {0.0f, 0.5f}, {1.0f, 0.5f}, {2.0f, 0.5f}
+    {0.0f, 0.5f, 0U}, {1.0f, 0.5f, 0U}, {2.0f, 0.5f, 0U}
 };
 
 /* 先直行 0.3 m 再急转 +Y，用来检查曲率减速 */
 static const pure_pursuit_point_t sharp_turn_path[] =
 {
-    {0.3f, 0.0f}, {0.3f, 0.5f}, {0.3f, 1.0f}
+    {0.3f, 0.0f, 0U}, {0.3f, 0.5f, 0U}, {0.3f, 1.0f, 0U}
 };
+
+/* 地面类型是路径元数据；先确认枚举值和字段都能正确保存。 */
+static void test_surface_codes(void)
+{
+    const pure_pursuit_point_t surface_path[] =
+    {
+        {0.0f, 0.0f, PURE_PURSUIT_SURFACE_FLOOR},
+        {1.0f, 0.0f, PURE_PURSUIT_SURFACE_GRASS}
+    };
+
+    check_int("surface/floor_code", PURE_PURSUIT_SURFACE_FLOOR, 0);
+    check_int("surface/grass_code", PURE_PURSUIT_SURFACE_GRASS, 1);
+    check_int("surface/floor_field", surface_path[0].surface,
+              PURE_PURSUIT_SURFACE_FLOOR);
+    check_int("surface/grass_field", surface_path[1].surface,
+              PURE_PURSUIT_SURFACE_GRASS);
+}
 
 /* 直线：车头已经朝前，期望航向接近 0、速度取上限、横向偏差接近 0 */
 static void test_straight_ahead(void)
@@ -155,8 +173,8 @@ static void test_preview_slows_before_corner(void)
     pure_pursuit_output_t output;
     const pure_pursuit_point_t corner_path[] =
     {
-        {0.0f, 0.0f}, {0.3f, 0.0f}, {0.6f, 0.0f},
-        {0.6f, 0.5f}, {0.6f, 1.0f}
+        {0.0f, 0.0f, 0U}, {0.3f, 0.0f, 0U}, {0.6f, 0.0f, 0U},
+        {0.6f, 0.5f, 0U}, {0.6f, 1.0f, 0U}
     };
 
     config.preview_m = 0.0f;
@@ -187,8 +205,8 @@ static void test_preview_braking_distance(void)
     pure_pursuit_output_t output;
     const pure_pursuit_point_t corner_path[] =
     {
-        {0.0f, 0.0f}, {0.3f, 0.0f}, {0.6f, 0.0f},
-        {0.6f, 0.5f}, {0.6f, 1.0f}
+        {0.0f, 0.0f, 0U}, {0.3f, 0.0f, 0U}, {0.6f, 0.0f, 0U},
+        {0.6f, 0.5f, 0U}, {0.6f, 1.0f, 0U}
     };
     float far_speed;
     float near_speed;
@@ -226,7 +244,8 @@ static void test_curve_speed_cap(void)
     pure_pursuit_output_t output;
     const pure_pursuit_point_t tight_path[] =
     {
-        {0.0f, 0.0f}, {0.5f, 0.0f}, {1.0f, 0.0f}, {1.5f, 0.35f}
+        {0.0f, 0.0f, 0U}, {0.5f, 0.0f, 0U},
+        {1.0f, 0.0f, 0U}, {1.5f, 0.35f, 0U}
     };
 
     config.speed_max_m_s = 1.0f;
@@ -288,7 +307,7 @@ static void test_single_point_path(void)
     pure_pursuit_config_t config = test_config();
     pure_pursuit_state_t state;
     pure_pursuit_output_t output;
-    const pure_pursuit_point_t one_point[] = {{1.0f, 0.0f}};
+    const pure_pursuit_point_t one_point[] = {{1.0f, 0.0f, 0U}};
 
     pure_pursuit_init(&state);
     check_int("single/valid", pure_pursuit_step(&config, &state, one_point, 1U,
@@ -304,7 +323,10 @@ static void test_on_top_of_target(void)
     pure_pursuit_config_t config = test_config();
     pure_pursuit_state_t state;
     pure_pursuit_output_t output;
-    const pure_pursuit_point_t two_points[] = {{1.0f, 0.0f}, {2.0f, 0.0f}};
+    const pure_pursuit_point_t two_points[] =
+    {
+        {1.0f, 0.0f, 0U}, {2.0f, 0.0f, 0U}
+    };
 
     pure_pursuit_init(&state);
     (void)pure_pursuit_step(&config, &state, two_points, 2U, 2.0f, 0.0f, 7.5f,
@@ -389,6 +411,7 @@ static void test_rejects_invalid_input(void)
 
 int main(void)
 {
+    test_surface_codes();
     test_straight_ahead();
     test_offset_right_of_path();
     test_offset_left_of_path();
