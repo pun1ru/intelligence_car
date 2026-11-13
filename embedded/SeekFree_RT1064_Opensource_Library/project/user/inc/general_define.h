@@ -102,14 +102,18 @@
 #define BALANCE_SUPPORT_TARGET_PITCH_DEG -97.0f
 #define BALANCE_ANGLE_PWM_LIMIT      3500.0f
 #define ATTITUDE_ROLL_SIGN           -1.0f
+/* 车体直立时重力主要落在 IMU 的 Y 轴，车辆 yaw 是绕该轴的旋转。实测 Yaw
+ * 增大对应 gyro_y 减小，因此映射到车辆正航向时取反；不要使用 gyro_z。
+ * 正负号必须先在台架绕竖直轴慢转确认，再开导航转向环。 */
+#define ATTITUDE_YAW_RATE_SIGN       -1.0f
 #define BALANCE_TARGET_TILT_MAX_DEG  15.0f
 #define BALANCE_TARGET_TILT_FORWARD_MAX_DEG  10.0f
 #define BALANCE_TARGET_TILT_BACKWARD_MAX_DEG 5.0f
 /* 速度环允许的目标速度上限（也是串口/状态机目标的上限）。
- * 2026-11-11：1.0 → 1.2 → 1.4，配合 NAV_TRACKING_SPEED_MAX_M_S 的直道提速。
+ * 2026-11-11：1.0 → 1.2 → 1.4；2026-11-14 提到 1.5，随后按用户要求提到 2.0。
  * 这个钳位在 app_balance_step 里作用于速度环输入，导航目标再高也会被它截住，
- * 所以两处必须一起改。run31（直道 1.40）：过线 8.08 s、1.39 m/s。 */
-#define BALANCE_SPEED_TARGET_MAX_MPS 1.4f
+ * 所以导航上限、弯道上限和这里必须一起改。 */
+#define BALANCE_SPEED_TARGET_MAX_MPS 2.0f
 #define WHEEL_SPEED_KP               5000.0f
 #define WHEEL_SPEED_KI               0.0f
 #define WHEEL_SPEED_KD               100.0f
@@ -193,10 +197,13 @@
 #define NAV_TRACKING_LOOKAHEAD_TIME_S 0.55f
 #define NAV_TRACKING_LOOKAHEAD_MIN_M 0.15f
 #define NAV_TRACKING_LOOKAHEAD_MAX_M 0.30f
+/* 临时固定前视距离：>0 时覆盖随速度变化的前视，0 时恢复自适应逻辑。
+ * 2026-11-14 修正 yaw rate 反馈后，先用固定 0.30 m 排除前视变化对转向的干扰。 */
+#define NAV_TRACKING_LOOKAHEAD_FIXED_M 0.30f
 /* 高速直道单独放宽前视：1.0 m/s 的直道用 0.50 m，否则纯跟踪增益太高，
  * 回程会左右摆。弯道里由 pure_pursuit 的 lookahead_curve_max_m 再收回
  * 0.30 m（当前路径 κ≥1.0 时），避免 U 型弯出口切内线。
- * 阈值随 SPEED_MAX 一起活动：0.90 对应 SPEED_MAX=1.00（当前），
+ * 阈值随 SPEED_MAX 一起活动：当前直道上限为 2.00，0.90 可以进入长前视；
  * 若以后把直道上限降到 0.85 以下，阈值要同步降到低于该值，否则直道
  * 永远拿不到长前视。 */
 #define NAV_TRACKING_LOOKAHEAD_HIGH_SPEED_M 0.50f
@@ -227,28 +234,27 @@
 #define NAV_TRACKING_PAST_END_M      0.03f
 /* 速度上限演进：0.20 → 0.40 → 0.60 → 0.80（2026-11-11 上午）→ 1.00
  * （2026-11-11 下午，直道）→ 0.85（晚，run25 证明无效后回退 1.00）→
- * 1.20（晚，run29）→ **1.40**（晚，run31：过线 8.08 s、1.39 m/s）。
+ * 1.20（晚，run29）→ 1.40（晚，run31：过线 8.08 s、1.39 m/s）→
+ * 1.50 → **2.00**（2026-11-14，用户要求直道与弯速同步提高到 2.0）。
  * run29（1.20）：过线 8.39 s / 1.20、`target_pitch=-97°` 占比 41%→23%；
  * run31（1.40）：过线 8.08 s / 1.39、桶2 0.259、max|yaw| 2.77、roll 7.71、
  * pitch 最低 -95.20——比 1.20 快 0.31 s，安全指标全部持平或更好。
- * 直道提速不伤弯：进弯前目标仍被 CURVE_SPEED_MAX 压住，弯口实际速度由
- * 刹车能力决定（约 0.85~0.9），所以桶距不变。
- * 弯里目标由 preview 的 AY_MAX/κ 和上面的 SLOW_RADIUS 几何项取小；
- * AY_MAX=1.70、SLOW_RADIUS=0.45 时最紧弯约 0.80 m/s，再被
- * CURVE_SPEED_MAX 压到 0.70；直道 1.40 m/s。
- * 上限受 BALANCE_SPEED_TARGET_MAX_MPS（**1.4**）约束——改这个上限时两处
- * 必须一起动，否则速度环输入会被截住。 */
-#define NAV_TRACKING_SPEED_MAX_M_S   1.40f
+ * 直道与弯区限速解耦：preview 检出 κ≥1.0 后，由 CURVE_SPEED_MAX 和
+ * AY_MAX/κ 制动包络共同限速。2026-11-13 把弯道硬上限从 0.70 试到 1.00，
+ * 实车虽快约 0.40 s，但三个桶距均低于 0.25 m，弯区横摆和 cross-track
+ * 明显恶化；2026-11-14 修正 yaw rate 反馈和固定前视后，1.00 单趟三桶
+ * 0.308/0.307/0.273 m、横摆明显下降；随后按用户要求把弯速和直道上限一起
+ * 从 1.50 再提到 2.00 m/s 试验。上限受
+ * BALANCE_SPEED_TARGET_MAX_MPS（**2.0**）约束——改这个上限时三处必须一起动，
+ * 否则速度环输入会被截住。 */
+#define NAV_TRACKING_SPEED_MAX_M_S   2.00f
 #define NAV_TRACKING_SPEED_MIN_M_S   0.15f
-/* 弯道目标上限（2026-11-11）：preview 前方 1.5 m 内检测到 κ≥1.0 的弯时，
- * 目标速度压到该值，包括弯前接近段；直道仍用 SPEED_MAX=1.40。
- * 演进：0.80（run21/22）弯区实际 1.00~1.01、yaw 4.63~5.33、cross-track
- * 0.080~0.089、桶2 0.242~0.250，切内明显 → 降到 0.70（run23/29）实际 0.85、
- * yaw 2.81~3.25、cross-track 0.065~0.076、桶2 0.257~0.260。
- * 0.75（run30）试过：弯区实际快约 0.1、过线快 0.22 s，但桶2 掉到 0.247
- * （物理间隙 4.7 cm），按验收线（≥0.25）未通过 → **回到 0.70**。
- * run31（0.70 + 直道 1.40）桶2 0.259，说明直道提速不吃弯的余量。0 = 关闭。 */
-#define NAV_TRACKING_CURVE_SPEED_MAX_M_S 0.70f
+/* 弯道目标上限：preview 前方 1.5 m 内检测到 κ≥1.0 的弯时，目标速度压到
+ * 该值，包括弯前接近段；直道仍用 SPEED_MAX。当前按用户要求设为 2.00。
+ * 该值只是硬上限，紧弯仍由 AY_MAX/κ 和制动距离包络限制，所以不会把每个
+ * 弯都强行拉到 2.00。历史 1.00 单趟（修正 yaw 后）桶距 0.308/0.307/0.273 m、
+ * U 弯 roll 7.27°；1.50 与 2.00 均未实车验证，2.00 的过弯风险更高。 */
+#define NAV_TRACKING_CURVE_SPEED_MAX_M_S 2.00f
 /* 几何曲率限速的慢速半径：R<此值时 v=speed_max*(R/SLOW_RADIUS)。
  * 2026-11-11 从 0.50 降到 0.45，让最紧弯的几何限速不低于 preview 的 0.8；
  * 否则 speed_max=1.0 时 R≈0.376 的桶1会被几何项压到 0.75。 */
@@ -261,9 +267,13 @@
  * -5° 限位、底板触地；PREVIEW_M=1.50 m 覆盖 1.0 m/s 降到 0.7 m/s
  * 所需的约 0.85 m 制动距离。PREVIEW_M 或 AY_MAX 为 0 时关闭；DECEL 为 0 时
  * 退回旧行为（预览范围内直接按最大曲率弯速，偏保守）。
- * AY_MAX=1.70：最紧弯 κ≈2.45~2.66 时计算的弯速约 0.80~0.83 m/s，
- * 但 CURVE_SPEED_MAX=0.70 会把整段弯区压到 0.7；2026-11-11 run21/22
- * 弯道实际仍到 1.2~1.4、yaw 5 rad/s、roll 22°，所以先降弯速目标。 */
+ * AY_MAX=1.70：最紧弯 κ≈2.45~2.66 时计算的弯速约 0.80~0.83 m/s。
+ * 当前 CURVE_SPEED_MAX=2.00 只封顶较缓弯段，最紧弯仍由 AY/κ 包络限制。
+ * 2026-11-13 的历史 1.00 单趟虽快约 0.40 s，但桶距和横摆未通过；
+ * 2026-11-14 修正 yaw rate 与固定前视后，1.00 单趟复测通过；随后按用户
+ * 要求把弯速与直道上限一起提到 1.50，现再提高到 2.00，等待实车验证。
+ * PREVIEW_M=1.50、DECEL=0.30 只覆盖约 0.95 m/s 的目标降幅；若直道跑满
+ * 2.00，弯前规划距离不足，可能晚刹，需实车重点检查。 */
 #define NAV_TRACKING_PREVIEW_M            1.50f
 #define NAV_TRACKING_PREVIEW_AY_MAX_M_S2  1.70f
 #define NAV_TRACKING_PREVIEW_DECEL_M_S2   0.30f

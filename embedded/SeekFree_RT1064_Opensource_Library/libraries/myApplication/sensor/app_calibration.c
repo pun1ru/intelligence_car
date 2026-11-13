@@ -1,10 +1,32 @@
 #include "app_calibration.h"
 
+#include "drv_nvm.h"
+#include "general_define.h"
 #include "running_stats.h"
 
 #include <math.h>
 #include <stddef.h>
 #include <string.h>
+
+#define APP_GYRO_STORE_MAGIC   0x47594231UL
+#define APP_GYRO_STORE_VERSION 1U
+/* 外部 Flash 最后一页留给校准记录，链接脚本同步截到该页之前。 */
+#define APP_GYRO_STORE_PAGE_INDEX (DRV_NVM_PAGE_COUNT - 1U)
+
+typedef struct
+{
+    uint32_t magic;
+    uint16_t version;
+    uint16_t size;
+    uint32_t sample_count;
+    float bias_dps[3];
+    uint32_t crc32;
+} app_gyro_store_record_t;
+
+#define APP_GYRO_STORE_WORD_COUNT \
+    ((sizeof(app_gyro_store_record_t) + 3U) / 4U)
+typedef char app_gyro_store_record_word_alignment_check[
+    ((sizeof(app_gyro_store_record_t) % 4U) == 0U) ? 1 : -1];
 
 typedef struct
 {
@@ -21,6 +43,135 @@ typedef struct
 
 static app_accel_calibration_t accel_calibration;
 static app_gyro_calibration_t gyro_calibration;
+
+static uint32_t app_gyro_store_crc32(const uint8_t *data, uint32_t length)
+{
+    uint32_t crc = 0xFFFFFFFFUL;
+    uint32_t index;
+    uint8_t bit;
+
+    for (index = 0U; index < length; index++)
+    {
+        crc ^= data[index];
+        for (bit = 0U; bit < 8U; bit++)
+        {
+            crc = (crc >> 1U) ^
+                  (0xEDB88320UL & (0U - (crc & 1U)));
+        }
+    }
+    return ~crc;
+}
+
+static uint8_t app_gyro_store_record_valid(
+    const app_gyro_store_record_t *record)
+{
+    uint8_t axis;
+    uint32_t crc;
+
+    if ((record->magic != APP_GYRO_STORE_MAGIC) ||
+        (record->version != APP_GYRO_STORE_VERSION) ||
+        (record->size != (uint16_t)sizeof(*record)) ||
+        (record->sample_count < IMU_CALIBRATION_MIN_SAMPLES))
+    {
+        return 0U;
+    }
+    for (axis = 0U; axis < 3U; axis++)
+    {
+        if (!isfinite(record->bias_dps[axis]) ||
+            (fabsf(record->bias_dps[axis]) > IMU_CALIBRATION_GYRO_MAX_DPS))
+        {
+            return 0U;
+        }
+    }
+    crc = app_gyro_store_crc32((const uint8_t *)record,
+                               (uint32_t)offsetof(app_gyro_store_record_t,
+                                                   crc32));
+    return (crc == record->crc32) ? 1U : 0U;
+}
+
+uint8_t app_calibration_gyro_bias_load(app_gyro_calibration_result_t *result)
+{
+    app_gyro_store_record_t record;
+    uint32_t words[APP_GYRO_STORE_WORD_COUNT];
+    uint8_t axis;
+
+    if (result == NULL)
+    {
+        return 0U;
+    }
+    memset(words, 0, sizeof(words));
+    if (drv_nvm_read_words(APP_GYRO_STORE_PAGE_INDEX, words,
+                           (uint16_t)APP_GYRO_STORE_WORD_COUNT) == 0U)
+    {
+        return 0U;
+    }
+    memcpy(&record, words, sizeof(record));
+    if (app_gyro_store_record_valid(&record) == 0U)
+    {
+        return 0U;
+    }
+
+    memset(result, 0, sizeof(*result));
+    result->complete = 1U;
+    result->bias_sample_count = record.sample_count;
+    for (axis = 0U; axis < 3U; axis++)
+    {
+        result->gyro_bias_dps[axis] = record.bias_dps[axis];
+    }
+    /* 让 0x81 校准遥测和 TFT 在校准模式启动时就能看到当前生效的持久零偏。 */
+    gyro_calibration.result = *result;
+    return 1U;
+}
+
+uint8_t app_calibration_gyro_bias_save(
+    const app_gyro_calibration_result_t *result)
+{
+    app_gyro_store_record_t record;
+    app_gyro_store_record_t verify;
+    uint32_t words[APP_GYRO_STORE_WORD_COUNT];
+    uint8_t axis;
+
+    if ((result == NULL) || (result->complete == 0U) ||
+        (result->bias_sample_count < IMU_CALIBRATION_MIN_SAMPLES))
+    {
+        return 0U;
+    }
+    for (axis = 0U; axis < 3U; axis++)
+    {
+        if (!isfinite(result->gyro_bias_dps[axis]) ||
+            (fabsf(result->gyro_bias_dps[axis]) > IMU_CALIBRATION_GYRO_MAX_DPS))
+        {
+            return 0U;
+        }
+    }
+
+    memset(&record, 0, sizeof(record));
+    record.magic = APP_GYRO_STORE_MAGIC;
+    record.version = APP_GYRO_STORE_VERSION;
+    record.size = (uint16_t)sizeof(record);
+    record.sample_count = result->bias_sample_count;
+    memcpy(record.bias_dps, result->gyro_bias_dps, sizeof(record.bias_dps));
+    record.crc32 = app_gyro_store_crc32((const uint8_t *)&record,
+                                        (uint32_t)offsetof(
+                                            app_gyro_store_record_t, crc32));
+
+    memset(words, 0, sizeof(words));
+    memcpy(words, &record, sizeof(record));
+    if (drv_nvm_write_words(APP_GYRO_STORE_PAGE_INDEX, words,
+                            (uint16_t)APP_GYRO_STORE_WORD_COUNT) == 0U)
+    {
+        return 0U;
+    }
+    memset(words, 0, sizeof(words));
+    if (drv_nvm_read_words(APP_GYRO_STORE_PAGE_INDEX, words,
+                           (uint16_t)APP_GYRO_STORE_WORD_COUNT) == 0U)
+    {
+        return 0U;
+    }
+    memcpy(&verify, words, sizeof(verify));
+    return ((app_gyro_store_record_valid(&verify) != 0U) &&
+            (memcmp(&record, &verify, sizeof(record)) == 0)) ? 1U : 0U;
+}
 
 static void app_accel_calibration_begin(app_accel_calibration_t *calibration)
 {

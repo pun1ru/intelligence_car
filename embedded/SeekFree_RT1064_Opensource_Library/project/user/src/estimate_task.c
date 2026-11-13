@@ -38,6 +38,7 @@ void estimate_task(void *pvParameters)
     app_imu_sample_t sample;
     app_attitude_t attitude;
     app_gyro_calibration_result_t gyro_result;
+    app_gyro_calibration_result_t stored_gyro;
     app_accel_calibration_result_t accel_result;
     TickType_t calibration_start = 0U;
     uint32_t last_calibration_sample = 0U;
@@ -51,6 +52,10 @@ void estimate_task(void *pvParameters)
     (void)pvParameters;
     estimate_handle = xTaskGetCurrentTaskHandle();
     app_attitude_init(pvPortMalloc);
+    if (app_calibration_gyro_bias_load(&stored_gyro) != 0U)
+    {
+        app_attitude_apply_gyro_calibration(&stored_gyro);
+    }
     for (;;)
     {
         uint32_t metric_start = task_metrics_begin();
@@ -135,6 +140,7 @@ void estimate_task(void *pvParameters)
                             (gyro_result.bias_sample_count >= IMU_CALIBRATION_MIN_SAMPLES))
                         {
                             app_attitude_apply_gyro_calibration(&gyro_result);
+                            (void)app_calibration_gyro_bias_save(&gyro_result);
                         }
                     }
                     else
@@ -147,6 +153,7 @@ void estimate_task(void *pvParameters)
                             (accel_result.sample_count >= IMU_CALIBRATION_MIN_SAMPLES))
                         {
                             app_attitude_apply_calibration(&gyro_result, &accel_result);
+                            (void)app_calibration_gyro_bias_save(&gyro_result);
                         }
                     }
                 }

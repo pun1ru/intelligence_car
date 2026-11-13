@@ -198,8 +198,9 @@ static float pure_pursuit_preview_speed_limit(
     }
 
     /* 弯道目标上限：preview 内只要有弯，就把目标压到 curve_speed_max，
-     * 包括弯前的直道接近段。否则速度目标会在弯前保持 1.0、到弯口再
-     * 大刹车，后倾碰底板；这个上限让整段弯区（含接近段）都按 0.7 走。 */
+     * 包括弯前的直道接近段。否则速度目标会在弯前保持 speed_max、到弯口
+     * 再大刹车，后倾碰底板；当前按用户要求设为 2.00，但紧弯仍受 AY/κ
+     * 和制动距离包络限制，不会强行拉到 2.00。 */
     if ((config->curve_speed_max_m_s > 0.0f) && (curve_detected != 0U) &&
         (limit > config->curve_speed_max_m_s))
     {

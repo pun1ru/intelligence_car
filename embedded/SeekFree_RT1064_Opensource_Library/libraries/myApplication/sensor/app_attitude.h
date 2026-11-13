@@ -12,7 +12,7 @@ typedef struct
     float pitch;
     float yaw;
     float pitch_rate_dps;
-    float yaw_rate_dps;
+    float yaw_rate_dps;   /* 车体竖直轴角速度，正方向与 yaw 相同 */
 } app_attitude_t;
 
 void app_attitude_init(void *(*allocate)(size_t));

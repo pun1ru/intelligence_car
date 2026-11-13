@@ -1309,6 +1309,11 @@
               <FilePath>..\..\libraries\myDriver\drv_motion.c</FilePath>
             </File>
             <File>
+              <FileName>drv_nvm.c</FileName>
+              <FileType>1</FileType>
+              <FilePath>..\..\libraries\myDriver\drv_nvm.c</FilePath>
+            </File>
+            <File>
               <FileName>drv_imu.h</FileName>
               <FileType>5</FileType>
               <FilePath>..\..\libraries\myDriver\drv_imu.h</FilePath>
@@ -1322,6 +1327,11 @@
               <FileName>drv_motion.h</FileName>
               <FileType>5</FileType>
               <FilePath>..\..\libraries\myDriver\drv_motion.h</FilePath>
+            </File>
+            <File>
+              <FileName>drv_nvm.h</FileName>
+              <FileType>5</FileType>
+              <FilePath>..\..\libraries\myDriver\drv_nvm.h</FilePath>
             </File>
           </Files>
         </Group>

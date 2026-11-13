@@ -82,7 +82,8 @@ void app_nav_init(app_nav_state_t *state)
         return;
     }
 
-    state->config.lookahead_m = NAV_TRACKING_LOOKAHEAD_M;
+    state->config.lookahead_m = (NAV_TRACKING_LOOKAHEAD_FIXED_M > 0.0f) ?
+        NAV_TRACKING_LOOKAHEAD_FIXED_M : NAV_TRACKING_LOOKAHEAD_M;
     state->config.lookahead_curve_max_m = NAV_TRACKING_LOOKAHEAD_MAX_M;
     state->config.speed_max_m_s = NAV_TRACKING_SPEED_MAX_M_S;
     state->config.speed_min_m_s = NAV_TRACKING_SPEED_MIN_M_S;
@@ -210,27 +211,32 @@ void app_nav_step(app_nav_state_t *state, const app_pose_t *pose, float dt_s)
         dt_s = (float)DECISION_TASK_PERIOD_MS / 1000.0f;
     }
 
-    /* 前视距离随速度：慢速时保持已验证的 0.18 m，快起来才看远一点。
-     * 用上一拍的速度而不是本拍的：本拍的速度又要靠前视距离算，先有鸡还是先有蛋，
-     * 差一拍（10 ms）对跟踪没有影响。 */
-    lookahead = NAV_TRACKING_LOOKAHEAD_TIME_S * state->last_speed_m_s;
-    if (lookahead < NAV_TRACKING_LOOKAHEAD_MIN_M)
+    lookahead = NAV_TRACKING_LOOKAHEAD_FIXED_M;
+    if (lookahead <= 0.0f)
     {
-        lookahead = NAV_TRACKING_LOOKAHEAD_MIN_M;
-    }
-    /* 弯区目标被 CURVE_SPEED_MAX 压到 0.7，前视仍用 0.30 m；
-     * 只有目标进入高速直道（≥0.90 m/s）才放宽到 0.50 m。回程 1.0 m/s
-     * 时 0.30 m 前视的纯跟踪增益太高，实测 heading 有 ±15°、yaw rate
-     * ±3 rad/s 的左右摆。阈值要跟着 SPEED_MAX 走，直道上限降到 0.90 以下时
-     * 必须同步下调，否则这条分支永远进不去。 */
-    lookahead_max = NAV_TRACKING_LOOKAHEAD_MAX_M;
-    if (state->last_speed_m_s >= NAV_TRACKING_LOOKAHEAD_HIGH_SPEED_THRESHOLD_M_S)
-    {
-        lookahead_max = NAV_TRACKING_LOOKAHEAD_HIGH_SPEED_M;
-    }
-    if (lookahead > lookahead_max)
-    {
-        lookahead = lookahead_max;
+        /* 前视距离随速度：慢速时保持已验证的 0.18 m，快起来才看远一点。
+         * 用上一拍的速度而不是本拍的：本拍的速度又要靠前视距离算，先有鸡还是先有蛋，
+         * 差一拍（10 ms）对跟踪没有影响。 */
+        lookahead = NAV_TRACKING_LOOKAHEAD_TIME_S * state->last_speed_m_s;
+        if (lookahead < NAV_TRACKING_LOOKAHEAD_MIN_M)
+        {
+            lookahead = NAV_TRACKING_LOOKAHEAD_MIN_M;
+        }
+        /* 弯区同时受 CURVE_SPEED_MAX 和 AY/κ 包络限制，前视仍用 0.30 m；
+         * 只有目标进入高速直道（≥0.90 m/s）才放宽到 0.50 m。回程 1.0 m/s
+         * 时 0.30 m 前视的纯跟踪增益太高，实测 heading 有 ±15°、yaw rate
+         * ±3 rad/s 的左右摆。阈值要跟着 SPEED_MAX 走，直道上限降到 0.90 以下时
+         * 必须同步下调，否则这条分支永远进不去。 */
+        lookahead_max = NAV_TRACKING_LOOKAHEAD_MAX_M;
+        if (state->last_speed_m_s >=
+            NAV_TRACKING_LOOKAHEAD_HIGH_SPEED_THRESHOLD_M_S)
+        {
+            lookahead_max = NAV_TRACKING_LOOKAHEAD_HIGH_SPEED_M;
+        }
+        if (lookahead > lookahead_max)
+        {
+            lookahead = lookahead_max;
+        }
     }
     state->config.lookahead_m = lookahead;
 

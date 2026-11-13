@@ -63,7 +63,8 @@
 #define m_interrupts_size              0x00000400
 
 #define m_text_start                   0x70002400
-#define m_text_size                    0x003FDC00
+; Reserve the last page (0x703FF000-0x703FFFFF) for the gyro bias record.
+#define m_text_size                    0x003FCC00
 
 
 ;SDRAM IVT_TABLE
