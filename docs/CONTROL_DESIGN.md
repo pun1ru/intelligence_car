@@ -21,6 +21,8 @@
 
 直立 pitch 安全基准为 `-90 deg`，当前角度目标为 `-92 deg`。C14 起立或串口进入平衡/导航要求相对安全基准误差不超过 `10 deg`；运行中误差超过 `45 deg`，或姿态无效/过期，立即清零电机 PWM 并锁存保护，只能再次请求起立。`control_task` 每 5 ms 调用 `app_balance_step`；速度 PI 每 20 ms 根据左右轮平均线速度修正目标倾角，角度 PD 每 5 ms 以校准后的 X 轴陀螺仪角速度作为阻尼反馈。正轮速偏大时，`BALANCE_SPEED_TO_TILT_SIGN=+1` 使目标 pitch 减小，让车体先向后倾，再通过姿态环减速；形成后倾时轮子可能短暂向前推。两电机收到相同的有符号 PWM，角度环输出限幅 `±3500/10000`，转向环 PID 输出另限幅 `±1000` 后叠加前馈，再按 `±3500` 限幅。按钮和导航模式目标速度为零；串口平衡模式采用收到的目标线速度。角度环极性与轮速测试的 `WHEEL_SPEED_PWM_POLARITY` 独立，实车增益仍需调试。
 
+转向环的 D 项使用 `app_attitude_t.yaw_rate_dps`。车体直立时偏航轴对应 IMU 的 `Y` 轴，应用层按 `ATTITUDE_YAW_RATE_SIGN * (gyro_y - gyro_bias_y)` 映射，正方向与 `yaw` 相同；`gyro_z` 不是该车的偏航轴。符号和幅值先在保护状态下绕竖直轴慢转做台架核对，再开导航转向环。
+
 当前使用 Madgwick 四元数姿态估计，应用层 `pitch` 对应算法输出的 X 轴欧拉角，范围 `[-180 deg, 180 deg]`。`-90 deg` 并非该角度的回绕边界；若静止时仍跳到 `±180 deg`，需同时检查原始陀螺仪、加速度、四元数和其他欧拉角。屏幕显示 `Gx dps`，便于观察角度跳变时 X 轴陀螺仪是否也出现大角速度。角度环遇到这种输出会触发上述跌倒保护，不会继续驱动电机。
 
 ## 临时电机测试与状态
@@ -28,7 +30,7 @@
 C26/C27 双开时进入校准模式；C12 采样校准，C13 重置当前姿态滤波器。轮速测试由控制任务每 10 ms 调用 `app_control_step`：按住 C15 测左轮、按住 C14 测右轮，有符号正 PWM 经 `WHEEL_*_PWM_FORWARD_LEVEL=0` 将对应 DIR 设为低电平。控制器根据独立读取的增量编码器计数和轮系尺寸，按轮速绝对值闭环跟踪 `MOTOR_TEST_TARGET_SPEED_MPS=1.0 m/s`；PWM 上限为 `MOTOR_TEST_MAX_PWM_DUTY=5000/10000`，轮速环增益为 `WHEEL_SPEED_KP=5000`、`KD=100`。松开对应按键或退出双开模式，该轮立即归零并重置 PID。C26/C27 只开一个时同样输出零 PWM。
 
 正常模式中 C14 申请平衡、C13 申请导航、C15 保护；串口可请求相同状态并保存速度、yaw 目标，500 ms 无合法帧后锁存保护。导航目前只维护位姿估计，不执行路径动作：`decision_task` 每 10 ms 按 `myAlgorithm/odometry` 积分编码器里程与 yaw，进入导航时以当前位置和航向为原点，详见 [车体约定](VEHICLE_CONVENTIONS.md)。姿态算法依据实际 IMU 样本间隔积分；显示 roll 的符号已按 `+X` 观察方向修正。
-The steering defaults are `Kp=30`, `Ki=2`, `Kd=0`, with a separate angle
+The steering defaults are `Kp=30`, `Ki=2`, `Kd=2`, with a separate angle
 feedforward default of `10 PWM/deg`. The steering feedforward is the shortest
 Yaw error multiplied by this gain. The control loop wraps
 the target minus measured Yaw into `[-180, 180]`, so crossing the angle
@@ -46,6 +48,66 @@ gain.
 
 跟踪指令由 `decision_task` 每 10 ms 更新（`app_nav`：位姿 + 路径表 → 目标速度与
 目标航向），`control_task` 每 5 ms 取快照传给 `app_control_step`。接管规则如下：
+
+路径点定义为 `pure_pursuit_point_t { float x_m; float y_m; uint8_t surface; }`，
+`surface=0` 表示地板、`1` 表示草地；2026-11-14 当前 test3 表共 556 点，
+其中点 450~499 共 50 点为草地，其余 506 点为地板。
+`uint8_t` 后面有 ABI 对齐填充，按当前 ARM 编译链每个点占 12 B。当前
+`pure_pursuit` 仍只用 x/y 计算最近点、前视、曲率和速度，`surface` 只随路径保存，
+不改变跟踪或转向；后续草地策略可从路径表或前视点读取该字段。
+
+当前 `NAV_TRACKING_LOOKAHEAD_FIXED_M=0.30` 会临时覆盖速度自适应前视；把该宏设为
+`0` 后恢复 `L=0.55s×上一拍目标速度` 的限幅逻辑。目标速度由 `pure_pursuit` 取两项较小值：① 当前前视几何估出的曲率对应的速度
+（原有逻辑）；② 车前方 `NAV_TRACKING_PREVIEW_M`（当前 1.50 m）内的**制动距离
+包络**。包络对当前点及前方每个路径点算该点曲率允许的弯速
+`v_curve = sqrt(NAV_TRACKING_PREVIEW_AY_MAX_M_S2 / kappa)`，再按匀减速反推
+当前允许速度 `v_allowed = sqrt(v_curve^2 + 2 × NAV_TRACKING_PREVIEW_DECEL_M_S2 × s)`
+（`s` 为到该点的路径弧长），取所有点的最小值。当前值
+`AY_MAX=1.70 m/s²`、`DECEL=0.30 m/s²`；离散路径模拟的紧弯目标约
+0.76~0.84 m/s，直道/目标上限 2.00 m/s。当前弯道硬上限也设为 2.00，但紧弯仍由
+AY/κ 包络决定；2.00 主要抬高弯前接近段、较缓弯和出口。注意 `PREVIEW_M=1.50`、
+`DECEL=0.30` 只覆盖约 0.95 m/s 的目标降幅，若直道实际达到 2.0，弯前规划距离不足，
+需要重点验证是否会晚刹和扩大切内。
+
+另外，`NAV_TRACKING_CURVE_SPEED_MAX_M_S` 在 preview 内检测到 κ≥1.0 的
+弯时再做一次硬封顶（包括弯前接近段）；κ=1.0 的阈值避免把回程缓弯误判成弯。
+2026-11-13 单变量试验把该上限从 0.70 改为 **1.00**：最紧弯仍由
+AY/κ 包络决定，但弯前接近段和较缓弯段会明显快于 0.70。历史 0.80（run21/22）
+的弯道 max |yaw rate| 为 5.33/4.63、cross-track 0.080~0.089、桶2 0.242~0.250；
+0.70（run23/24/29）为 3.25/2.99/2.81、cross-track 0.065~0.076、桶2 0.257~0.260；
+0.75（run30）桶2 0.247，未达 ≥0.25 的验收线。2026-11-13 的 1.00 实车试验
+过线快约 0.40 s，但桶距降到 0.246/0.225/0.228 m、弯区横摆和 cross-track
+明显恶化（max 0.106 m），未通过。2026-11-14 修正 yaw rate 反馈并固定 0.30 m
+前视后，单趟三桶距离 **0.308/0.307/0.273 m**；中段 S/U 弯 yaw rate max
+由 5.24/6.97 降到 **2.73/3.73 rad/s**，cross-track max 由 0.100/0.106 降到
+**0.039/0.056 m**，且该趟实测弯速并未降低。由于两处改动同时进行且只有一趟，
+不能拆分归因；U 弯 roll 7.27°、航向误差 max 34.1° 仍接近余量。随后按用户要求
+把弯道/直道上限和速度环输入上限一起改为 1.50，再统一改为 2.00；AY/κ 与制动包络
+未改；2.00 版本仅完成编译，未实车验证。
+
+直道上限 2026-11-11 晚曾由 **1.00 → 0.85** 试过一轮，**已回退**：`run24`
+回程 target 1.00 实际 1.2~1.5，`target_pitch` 41% 时间钉在 -97° 后倾限幅，
+实测减速只有约 0.25 m/s²（加速 0.6+）。降到 0.85 的 `run25` 回程实际
+**1.37/1.57**，与 1.00 时的 1.33/1.49 无差别，`target_pitch` 仍 100% 钉在
+-97°，跟踪误差反而 +0.32→+0.52，pitch 最低 -96.18、roll 7.64。结论：
+**回程实际速度由 U 型弯出口动能 + 刹车能力决定，不是直道 target**，
+降 target 没有收益。之后把直道上限依次提到 **1.20**（run29：过线 8.39 s、1.20 m/s，
+`target_pitch=-97°` 占比 41%→23%）和 **1.40**（run31：过线 **8.08 s、1.39 m/s**，
+桶2 0.259、max|yaw| 2.77、roll 7.71、pitch 最低 -95.20，全部持平或更好）。
+`BALANCE_SPEED_TARGET_MAX_MPS` 必须同步（现为 2.0），否则速度环输入会被它截住。
+速度提上去后目标是接近实际速度、减少长期顶在 -97° 的时间；弯道仍由
+`CURVE_SPEED_MAX` 与 AY/κ 制动包络共同限制。
+
+这样直道会提前、平缓地降速，不会像旧版“看到弯就按最大曲率限速”那样一进入
+预览范围就把目标砍到弯速；弯里当前点的曲率自然压低速度，远处更急的弯仍会
+按制动距离提前限速。`NAV_TRACKING_PREVIEW_DECEL_M_S2=0` 时退回旧行为。
+2026-11-07 的 `run09` 显示 U 型弯速度环后倾目标已顶到 `-5 deg`、实际仍
+0.92~1.07 m/s；2026-11-11 的实车确认碰地发生在**减速后倾**，不是转弯侧倾，
+所以先把弯速从 0.54 提高到 0.8，减少进弯前大刹车，而不是继续压低弯速；
+2026-11-11 的 `run23/24` 又把弯速从 0.80 回落到 0.70，因为 0.80 时弯道
+yaw/cross-track 明显更大（见上）。同时
+`app_nav` 的起步速度状态从 0 开始斜坡，否则第一拍目标仍是 `speed_max`，
+包络的低目标会被加速度限幅从高速慢慢往下拉。
 
 | 条件 | 控制环跟随的目标 | 转向环 |
 | --- | --- | --- |
@@ -88,10 +150,14 @@ gain.
 
 安全行为刻意选择"松手保持"而不是"进保护"：**定位失效时车继续原地平衡，只是不再
 跟着路线走**（保护会直接断电，平衡车会摔倒）。姿态失效、跌倒、串口失联仍由原有
-保护逻辑接管。走到路径终点后 `app_nav` 把目标速度压到 0、航向保持路径末段方向，
-车会停在原地保持平衡，而不是继续往前冲。
+保护逻辑接管。**终点前不再收油**（`NAV_TRACKING_END_STOP_GAIN_PER_S=0`，2026-11-11）：
+整段保持跟踪速度、全速过线，因为计时到过线为止，而当前 test3 路径的终点在线后还有约 0.75 m
+余量。走到路径最后一点后 `app_nav` 仍由 `finished` 锁存把目标速度压到 0、航向保持
+路径末段方向，车会在终点后停住，而不是继续往前冲。
 
 Support mode forces the steering loop off and clears its integral. When Support
 returns to Balance, the state task seeds the target Yaw from the current measured
 Yaw. The speed loop default Kp is `24`; its pitch target limit is asymmetric:
-`+15 deg` forward and `-5 deg` backward, while the angle PWM limit is `3500`.
+`+10 deg` forward and `-5 deg` backward (forward was `+15` before 2026-11-07;
+the lower cap reduces the standstill acceleration overshoot), while the angle
+PWM limit is `3500`.

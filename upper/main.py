@@ -40,26 +40,41 @@ BAUD = 115200
 NAV_LOG_TAIL_S = 3.0
 
 # 参考路径直接从车端路径表读，避免上位机再抄一份、两边改不同步。
-# 只认 `nav_path_points[] = {...}` 这一段的 {x f, y f} 形式。
+# 只认 `nav_path_points[] = {...}` 这一段的 {x f, y f[, surface]} 形式。
 PATH_SOURCE = (Path(__file__).resolve().parent.parent / "embedded" /
                "SeekFree_RT1064_Opensource_Library" / "libraries" /
                "myApplication" / "navigation" / "app_nav_path.c")
 PATH_POINT_PATTERN = re.compile(
-    r"\{\s*(-?\d+(?:\.\d+)?)f\s*,\s*(-?\d+(?:\.\d+)?)f\s*\}")
+    r"\{\s*(-?\d+(?:\.\d+)?)f\s*,\s*(-?\d+(?:\.\d+)?)f\s*"
+    r"(?:,\s*[^,}]+\s*)?\}")
+PATH_TABLE_PATTERN = re.compile(
+    r"static const pure_pursuit_point_t nav_path_points\[\]\s*=")
+PATH_SWITCH_PATTERN = re.compile(
+    r"#define\s+APP_NAV_PATH_TEST_STRAIGHT\s+(\d+)")
 
 
 def load_reference_path() -> list[tuple[float, float]]:
-    """读车端路径表用于画参考线；读不到就返回空表（只影响画图）。"""
+    """读车端路径表用于画参考线；读不到就返回空表（只影响画图）。
+
+    路径文件通常只有一张 nav_path_points[]；如果文件里还保留直线测试表和
+    S 形表（旧的 APP_NAV_PATH_TEST_STRAIGHT 开关），按开关选表。当前固件
+    已删除直线分支，只保留 S 表，这里取第一张。
+    """
     try:
         text = PATH_SOURCE.read_text(encoding="utf-8", errors="ignore")
     except OSError:
         return []
-    start = text.find("nav_path_points[]")
-    if start < 0:
+    tables = list(PATH_TABLE_PATTERN.finditer(text))
+    if not tables:
         return []
+    switch = PATH_SWITCH_PATTERN.search(text)
+    straight = (switch is None) or (int(switch.group(1)) != 0)
+    table = tables[0] if straight or len(tables) < 2 else tables[1]
+    start = table.end()
     end = text.find("};", start)
     if end < 0:
         return []
+    # 绘图只使用 x/y；surface 是车端控制信息，解析时兼容省略或写宏名。
     return [(float(x), float(y))
             for x, y in PATH_POINT_PATTERN.findall(text[start:end])]
 

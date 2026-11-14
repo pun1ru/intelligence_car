@@ -11,6 +11,11 @@
 #define PURE_PURSUIT_RAD_PER_DEG 0.017453292519943295f
 #define PURE_PURSUIT_DEG_PER_RAD 57.29577951308232f
 #define PURE_PURSUIT_MIN_CURVATURE 1.0e-6f
+#define PURE_PURSUIT_MIN_SEGMENT_M 1.0e-6f
+/* 判定"前方有弯"的曲率阈值：κ=1.0 对应半径 1 m。再缓的弯（例如回程线
+ * y 从 0.62 缓慢并到 0.68，κ≈0.4）不触发弯道目标上限，避免把长直道
+ * 误判成弯、把直道速度压在 0.8。 */
+#define PURE_PURSUIT_CURVE_KAPPA_MIN 1.0f
 
 /* 把角度收进 [-180, 180]，跨界时走短边 */
 static float pure_pursuit_wrap_deg(float angle_deg)
@@ -34,13 +39,197 @@ static float pure_pursuit_distance(float ax, float ay, float bx, float by)
     return sqrtf(dx * dx + dy * dy);
 }
 
-/* 配置合法性：非法时宁可不算，也不要用奇怪的参数开车 */
+/* 路径在第 index 个点处的离散曲率：相邻两段的转角除以两段平均长度，
+ * kappa ≈ dtheta / ds。点距 0.05 m 时这个估计对速度限幅足够；
+ * 端点、重复点或退化段返回 0。 */
+static float pure_pursuit_curvature_at(const pure_pursuit_point_t *path,
+                                       uint16_t count, uint16_t index)
+{
+    float dx1;
+    float dy1;
+    float dx2;
+    float dy2;
+    float length1;
+    float length2;
+    float cross;
+    float dot;
+    float angle;
+
+    if ((path == NULL) || (index == 0U) ||
+        ((uint16_t)(index + 1U) >= count))
+    {
+        return 0.0f;
+    }
+
+    dx1 = path[index].x_m - path[index - 1U].x_m;
+    dy1 = path[index].y_m - path[index - 1U].y_m;
+    dx2 = path[index + 1U].x_m - path[index].x_m;
+    dy2 = path[index + 1U].y_m - path[index].y_m;
+    length1 = sqrtf(dx1 * dx1 + dy1 * dy1);
+    length2 = sqrtf(dx2 * dx2 + dy2 * dy2);
+    if ((length1 < PURE_PURSUIT_MIN_SEGMENT_M) ||
+        (length2 < PURE_PURSUIT_MIN_SEGMENT_M))
+    {
+        return 0.0f;
+    }
+
+    cross = dx1 * dy2 - dy1 * dx2;
+    dot = dx1 * dx2 + dy1 * dy2;
+    angle = fabsf(atan2f(cross, dot));
+    return angle / ((length1 + length2) * 0.5f);
+}
+
+/* 某条曲率对应的弯速：v = sqrt(ay_max / kappa)，再限到 [min, max]。
+ * kappa≈0（直线）取上限。 */
+static float pure_pursuit_curve_speed(const pure_pursuit_config_t *config,
+                                      float curvature)
+{
+    float speed;
+
+    if (curvature > PURE_PURSUIT_MIN_CURVATURE)
+    {
+        speed = sqrtf(config->ay_max_m_s2 / curvature);
+    }
+    else
+    {
+        speed = config->speed_max_m_s;
+    }
+    if (speed < config->speed_min_m_s)
+    {
+        speed = config->speed_min_m_s;
+    }
+    if (speed > config->speed_max_m_s)
+    {
+        speed = config->speed_max_m_s;
+    }
+    return speed;
+}
+
+/* 从 start 点沿路径向前 preview_m 米，按"制动距离"给出当前允许速度。
+ *
+ * 对当前点及每个前方点 index：
+ *   s       = 从最近点到该点的路径弧长（当前点 s=0）；
+ *   v_curve = sqrt(ay_max / kappa)，该点曲率允许的弯速；
+ *   v_allowed = sqrt(v_curve^2 + 2 * preview_decel * s)，
+ *               即"现在以 preview_decel 匀减速，到该点时刚好降到 v_curve"。
+ * 取所有点的最小值作为当前目标速度。
+ *
+ * 这和旧版"取预览范围内最大曲率、直接按弯速限速"的区别：
+ *   - 直道：远处的弯只按制动距离逐步压低速度，不会一看到弯就把目标砍到弯速；
+ *   - 弯里：当前点的 v_curve 自然把速度压低，远处更急的弯仍会按距离提前限速；
+ *   - preview_decel = 0 时退回旧行为（预览内直接按弯速，保守）。
+ *
+ * 用制动距离而不是"弯道里不识别"，是因为 S 弯连续时下一个弯可能就在当前弯
+ * 出口外；只看当前点会漏掉它。 */
+static float pure_pursuit_preview_speed_limit(
+    const pure_pursuit_point_t *path, uint16_t count, uint16_t start,
+    const pure_pursuit_config_t *config)
+{
+    uint16_t index;
+    float traveled_m = 0.0f;
+    float limit;
+    uint8_t curve_detected = 0U;
+
+    if ((path == NULL) || (config == NULL) || (count < 3U) ||
+        (start >= (uint16_t)(count - 1U)) ||
+        !(config->preview_m > 0.0f) ||
+        !(config->ay_max_m_s2 > 0.0f))
+    {
+        return config->speed_max_m_s;
+    }
+
+    /* 当前点的弯速也要算：只从 start+1 开始的话，车已经进弯时下一个点的
+     * 曲率可能已经在变小，目标会高于当前弯的实际允许速度。 */
+    {
+        float start_curvature = pure_pursuit_curvature_at(path, count, start);
+
+        if (start_curvature >= PURE_PURSUIT_CURVE_KAPPA_MIN)
+        {
+            curve_detected = 1U;
+        }
+        limit = pure_pursuit_curve_speed(config, start_curvature);
+    }
+
+    for (index = (uint16_t)(start + 1U); index < count; index++)
+    {
+        float segment = pure_pursuit_distance(path[index - 1U].x_m,
+                                              path[index - 1U].y_m,
+                                              path[index].x_m,
+                                              path[index].y_m);
+        float curvature;
+        float curve_speed;
+        float allowed_speed;
+
+        if (segment < PURE_PURSUIT_MIN_SEGMENT_M)
+        {
+            continue;
+        }
+        traveled_m += segment;
+        if (traveled_m > config->preview_m)
+        {
+            break;
+        }
+
+        curvature = pure_pursuit_curvature_at(path, count, index);
+        if (curvature >= PURE_PURSUIT_CURVE_KAPPA_MIN)
+        {
+            curve_detected = 1U;
+        }
+        curve_speed = pure_pursuit_curve_speed(config, curvature);
+
+        if (config->preview_decel_m_s2 > 0.0f)
+        {
+            allowed_speed = sqrtf(curve_speed * curve_speed +
+                                  2.0f * config->preview_decel_m_s2 *
+                                      traveled_m);
+        }
+        else
+        {
+            allowed_speed = curve_speed;
+        }
+        if (allowed_speed > config->speed_max_m_s)
+        {
+            allowed_speed = config->speed_max_m_s;
+        }
+        if (allowed_speed < limit)
+        {
+            limit = allowed_speed;
+        }
+    }
+
+    /* 弯道目标上限：preview 内只要有弯，就把目标压到 curve_speed_max，
+     * 包括弯前的直道接近段。否则速度目标会在弯前保持 speed_max、到弯口
+     * 再大刹车，后倾碰底板；当前按用户要求设为 2.00，但紧弯仍受 AY/κ
+     * 和制动距离包络限制，不会强行拉到 2.00。 */
+    if ((config->curve_speed_max_m_s > 0.0f) && (curve_detected != 0U) &&
+        (limit > config->curve_speed_max_m_s))
+    {
+        limit = config->curve_speed_max_m_s;
+    }
+    return limit;
+}
+
+/* 配置合法性：非法时宁可不算，也不要用奇怪的参数开车。
+ * preview_m / ay_max_m_s2 / preview_decel_m_s2 / curve_speed_max_m_s 允许为 0
+ * （关闭或退回旧行为），但不能是 NaN；preview_decel_m_s2 不能为负；
+ * curve_speed_max_m_s 非 0 时不能低于 speed_min_m_s。 */
 static uint8_t pure_pursuit_config_valid(const pure_pursuit_config_t *config)
 {
     return ((config != NULL) && isfinite(config->lookahead_m) &&
-            (config->lookahead_m > 0.0f) && isfinite(config->speed_max_m_s) &&
+            (config->lookahead_m > 0.0f) &&
+            isfinite(config->lookahead_curve_max_m) &&
+            (config->lookahead_curve_max_m >= 0.0f) &&
+            isfinite(config->speed_max_m_s) &&
             isfinite(config->speed_min_m_s) && isfinite(config->slow_radius_m) &&
-            (config->slow_radius_m > 0.0f) && isfinite(config->goal_radius_m)) ? 1U : 0U;
+            (config->slow_radius_m > 0.0f) && isfinite(config->preview_m) &&
+            (config->preview_m >= 0.0f) && isfinite(config->ay_max_m_s2) &&
+            (config->ay_max_m_s2 >= 0.0f) &&
+            isfinite(config->preview_decel_m_s2) &&
+            (config->preview_decel_m_s2 >= 0.0f) &&
+            isfinite(config->curve_speed_max_m_s) &&
+            ((config->curve_speed_max_m_s == 0.0f) ||
+             (config->curve_speed_max_m_s >= config->speed_min_m_s)) &&
+            isfinite(config->goal_radius_m)) ? 1U : 0U;
 }
 
 void pure_pursuit_init(pure_pursuit_state_t *state)
@@ -191,6 +380,8 @@ uint8_t pure_pursuit_step(const pure_pursuit_config_t *config,
     float speed;
     float target_x;
     float target_y;
+    float lookahead_m;
+    float path_curvature;
 
     if ((pure_pursuit_config_valid(config) == 0U) || (state == NULL) ||
         (path == NULL) || (output == NULL) || (count == 0U) ||
@@ -205,8 +396,22 @@ uint8_t pure_pursuit_step(const pure_pursuit_config_t *config,
     }
 
     closest = pure_pursuit_closest_index(path, count, state->index, x_m, y_m);
+
+    /* 高速直道允许长前视（0.50 m）压 yaw 摆，但当前路径曲率大时收回到
+     * lookahead_curve_max_m（0.30 m），避免在 U 型弯出口/弯里切内线。 */
+    lookahead_m = config->lookahead_m;
+    if ((config->lookahead_curve_max_m > 0.0f) &&
+        (lookahead_m > config->lookahead_curve_max_m))
+    {
+        path_curvature = pure_pursuit_curvature_at(path, count, closest);
+        if (path_curvature >= PURE_PURSUIT_CURVE_KAPPA_MIN)
+        {
+            lookahead_m = config->lookahead_curve_max_m;
+        }
+    }
+
     target = pure_pursuit_lookahead_index(path, count, closest,
-                                          config->lookahead_m, &target_x,
+                                          lookahead_m, &target_x,
                                           &target_y);
 
     /* 期望航向 = 车指向当前前视点的方向（前视点可能在终点外的延长线上） */
@@ -226,7 +431,7 @@ uint8_t pure_pursuit_step(const pure_pursuit_config_t *config,
     /* 曲率估计：把前视点看成一段圆弧的终点，kappa = 2*sin(偏角)/前视距离。
      * 直线上偏角为 0、半径为无穷，所以速度取上限；弯越急半径越小。 */
     curvature = 2.0f * sinf(yaw_error_deg * PURE_PURSUIT_RAD_PER_DEG) /
-                config->lookahead_m;
+                lookahead_m;
     radius = (fabsf(curvature) > PURE_PURSUIT_MIN_CURVATURE) ?
         (1.0f / fabsf(curvature)) : config->slow_radius_m;
     if (radius >= config->slow_radius_m)
@@ -244,6 +449,20 @@ uint8_t pure_pursuit_step(const pure_pursuit_config_t *config,
     if (speed > config->speed_max_m_s)
     {
         speed = config->speed_max_m_s;
+    }
+    /* 进弯前限速：按前方 preview_m 米内的路径曲率算"制动距离包络"。
+     * 当前航向误差很小时，上面的几何曲率估计会以为"还是直线"，等到误差
+     * 变大已经来不及；这一项用路径几何提前、平缓地把速度降下来，
+     * 避免速度环后倾顶满后底板/侧倾触地。 */
+    if ((config->preview_m > 0.0f) && (config->ay_max_m_s2 > 0.0f))
+    {
+        float preview_speed = pure_pursuit_preview_speed_limit(
+            path, count, closest, config);
+
+        if (preview_speed < speed)
+        {
+            speed = preview_speed;
+        }
     }
 
     output->target_speed_m_s = speed;

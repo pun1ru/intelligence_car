@@ -94,7 +94,9 @@ uint8_t app_attitude_step(const app_imu_sample_t *sample, float dt_s,
                      APP_IMU_RAD_TO_DEG * ATTITUDE_ROLL_SIGN;
     attitude->yaw = attitude_filter.euler[MADGWICK_YAW] * APP_IMU_RAD_TO_DEG;
     attitude->pitch_rate_dps = sample->gyro_x_dps - gyro_bias_dps[0];
-    attitude->yaw_rate_dps = sample->gyro_z_dps - gyro_bias_dps[2];
+    /* 车体直立时实际 yaw 轴对应传感器 Y，而不是 Z；符号由安装方向决定。 */
+    attitude->yaw_rate_dps = ATTITUDE_YAW_RATE_SIGN *
+                             (sample->gyro_y_dps - gyro_bias_dps[1]);
     return (isfinite(attitude->roll) && isfinite(attitude->pitch) &&
             isfinite(attitude->yaw) &&
             isfinite(attitude->pitch_rate_dps) &&

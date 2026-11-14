@@ -74,12 +74,12 @@ Task ──使用──> FreeRTOS（调度与通信）
 
 ## 5. 当前实现与后续检查
 
-当前板级外设访问集中在 `myDriver`。`myApplication` 的系统、传感器、运动、交互外设、通信和状态目录均已有实现。屏幕输出由 `interaction/app_display` 管理（最后一行显示导航位姿 `X:`、`Y:`，取不到位姿时显示 `--`，便于不接上位机做台架标定），串口帧由 `communication/app_serial` 管理。`receive_task` 用长度为 1 的 FreeRTOS 队列发布 IMU、编码器和姿态快照；`estimate_task` 由信号量唤醒。任务运行统计独立放在 `project/user/src/task_metrics.c`。Kalman 算法通过调用方提供的分配器获取内存，算法头文件不再包含 FreeRTOS。
+当前板级外设访问集中在 `myDriver`。`myApplication` 的系统、传感器、运动、交互外设、通信和状态目录均已有实现。`myDriver/drv_nvm` 封装外部 Flash 页读写和擦除，逐飞 `zf_driver_flash` 只在该驱动内使用。屏幕输出由 `interaction/app_display` 管理（最后一行显示导航位姿 `X:`、`Y:`，取不到位姿时显示 `--`，便于不接上位机做台架标定），串口帧由 `communication/app_serial` 管理。`receive_task` 用长度为 1 的 FreeRTOS 队列发布 IMU、编码器和姿态快照；`estimate_task` 由信号量唤醒。任务运行统计独立放在 `project/user/src/task_metrics.c`。Kalman 算法通过调用方提供的分配器获取内存，算法头文件不再包含 FreeRTOS。
 
 `state_task` 按周期读取按键、拨码、姿态及串口命令，调用 `app_state` 更新状态，并通过单元素队列发布状态快照；`estimate_task` 负责 Madgwick 姿态计算、校准与滤波器重置。`decision_task` 每 10 ms 读取状态、姿态和编码器快照，调用 `app_pose` 维护位姿：上电后第一个有效姿态样本确定原点，之后按编码器里程与 yaw 积分更新 `x`、`y`、`heading`，进入导航状态时重新确定原点并清零路径跟踪进度、退出校准时重置原点，位姿经单元素队列发布供遥测与后续路径跟踪使用。导航中的按键暂停（C13 短按）也由这里转成 `app_nav_set_paused()`：指令清 0、跟车进度保留。`control_task` 每 5 ms 读取状态和姿态并调用 Application 控制入口：平衡/导航状态运行 20 ms 速度外环和 5 ms pitch 角度内环，当前零速角度基准为 `-92 deg`；转向环同样以 5 ms 周期运行，输出左右轮差速，速度目标为 0 时两轮反向绕车体中心旋转；C26/C27 双开校准模式下，每 10 ms 执行 C15 左轮、C14 右轮的 1 m/s 轮速闭环测试。控制任务发现姿态无效或偏离直立安全基准 `-90 deg` 超过 `45 deg` 时，当周期清零 PWM 并通知状态任务锁存保护。控制、IMU 接收和姿态解算任务优先级高于 TFT 显示任务。
 
 路径跟踪已经接到控制环：`myAlgorithm/path_tracking/pure_pursuit` 按位姿和折线路径算出目标速度与目标航向（纯算法，可在主机上单测），`myApplication/navigation/app_nav_path` 保存待穿过的锥桶间隙点表，`myApplication/navigation/app_nav` 是两者之间的胶水——只在导航状态、位姿可信且路径表非空时输出指令，并把路径坐标系的目标航向换算成 IMU 绝对航向（加上定原点时的 yaw 偏移）。`decision_task` 每个周期调用 `app_nav_step`，把结果与位姿一起发布；`control_task` 取该快照传给 `app_control_step`，导航状态下由跟踪指令替换状态机的目标速度/航向并强制打开转向环，其余情况回退到状态机的值（见 [控制设计](CONTROL_DESIGN.md)）。遥测通过 0x82 帧的 `nav_*` 字段带给上位机。开关是 `general_define.h` 的 `NAV_TRACKING_ENABLE_DEFAULT`（正式比赛禁用无线，必须在这里定好）。
 
-校准在 `estimate_task` 中按样本非阻塞执行，结果仅在 RAM 中保存；`receive_task` 持续发布 IMU、编码器和姿态快照，并提供对应的只读快照接口。姿态估计按实际样本 tick 间隔积分，屏幕按相邻编码器绝对计数差分计算轮速。导航位姿由 `decision_task` 以 10 ms 周期按编码器增量与 yaw 积分维护，轮距取 `WHEEL_TRACK_M`。车体坐标、轮系正方向、位姿约定、引脚和拨码操作见 [车体约定](VEHICLE_CONVENTIONS.md)，上位机帧草案见 [串口协议](SERIAL_PROTOCOL.md)。
+校准在 `estimate_task` 中按样本非阻塞执行。完整校准或单独陀螺零偏校准成功后，`app_calibration` 将 magic、版本、记录长度、样本数、三轴零偏和 CRC32 写入外部 Flash 最后一页（页 1023，物理地址 `0x703FF000`）；`drv_nvm` 负责整页擦除、写入和回读。启动时 `estimate_task` 先校验记录再应用到 `app_attitude`，因此掉电和复位后无需重做；链接脚本已把该页从代码加载区域排除。加速度校准结果仍只在 RAM 中，且当前不参与姿态融合。`receive_task` 持续发布 IMU、编码器和姿态快照，并提供对应的只读快照接口。姿态估计按实际样本 tick 间隔积分，屏幕按相邻编码器绝对计数差分计算轮速。导航位姿由 `decision_task` 以 10 ms 周期按编码器增量与 yaw 积分维护，轮距取 `WHEEL_TRACK_M`。车体坐标、轮系正方向、位姿约定、引脚和拨码操作见 [车体约定](VEHICLE_CONVENTIONS.md)，上位机帧草案见 [串口协议](SERIAL_PROTOCOL.md)。
 
 新增模块评审时检查：文件是否位于所属层、头文件是否泄漏上层/第三方类型、依赖图是否有环、任务是否仅处理调度与通信、异常时执行器是否进入安全状态。

@@ -53,9 +53,14 @@ static pure_pursuit_config_t test_config(void)
     pure_pursuit_config_t config;
 
     config.lookahead_m = 0.50f;
+    config.lookahead_curve_max_m = 0.0f;
     config.speed_max_m_s = 0.80f;
     config.speed_min_m_s = 0.15f;
     config.slow_radius_m = 0.50f;
+    config.preview_m = 0.60f;
+    config.ay_max_m_s2 = 0.60f;
+    config.preview_decel_m_s2 = 0.30f;
+    config.curve_speed_max_m_s = 0.0f;
     config.goal_radius_m = 0.10f;
     return config;
 }
@@ -63,20 +68,38 @@ static pure_pursuit_config_t test_config(void)
 /* 沿 +X 的直线路径 */
 static const pure_pursuit_point_t straight_path[] =
 {
-    {0.0f, 0.0f}, {1.0f, 0.0f}, {2.0f, 0.0f}, {3.0f, 0.0f}
+    {0.0f, 0.0f, 0U}, {1.0f, 0.0f, 0U},
+    {2.0f, 0.0f, 0U}, {3.0f, 0.0f, 0U}
 };
 
 /* 沿 +X、但整条路径偏 +Y（左侧）0.5 m，用来检查横向偏差的符号 */
 static const pure_pursuit_point_t offset_path[] =
 {
-    {0.0f, 0.5f}, {1.0f, 0.5f}, {2.0f, 0.5f}
+    {0.0f, 0.5f, 0U}, {1.0f, 0.5f, 0U}, {2.0f, 0.5f, 0U}
 };
 
 /* 先直行 0.3 m 再急转 +Y，用来检查曲率减速 */
 static const pure_pursuit_point_t sharp_turn_path[] =
 {
-    {0.3f, 0.0f}, {0.3f, 0.5f}, {0.3f, 1.0f}
+    {0.3f, 0.0f, 0U}, {0.3f, 0.5f, 0U}, {0.3f, 1.0f, 0U}
 };
+
+/* 地面类型是路径元数据；先确认枚举值和字段都能正确保存。 */
+static void test_surface_codes(void)
+{
+    const pure_pursuit_point_t surface_path[] =
+    {
+        {0.0f, 0.0f, PURE_PURSUIT_SURFACE_FLOOR},
+        {1.0f, 0.0f, PURE_PURSUIT_SURFACE_GRASS}
+    };
+
+    check_int("surface/floor_code", PURE_PURSUIT_SURFACE_FLOOR, 0);
+    check_int("surface/grass_code", PURE_PURSUIT_SURFACE_GRASS, 1);
+    check_int("surface/floor_field", surface_path[0].surface,
+              PURE_PURSUIT_SURFACE_FLOOR);
+    check_int("surface/grass_field", surface_path[1].surface,
+              PURE_PURSUIT_SURFACE_GRASS);
+}
 
 /* 直线：车头已经朝前，期望航向接近 0、速度取上限、横向偏差接近 0 */
 static void test_straight_ahead(void)
@@ -139,6 +162,108 @@ static void test_sharp_turn_slows_down(void)
     check_between("turn/yaw_error", output.yaw_error_deg, 30.0f, 90.0f);
 }
 
+/* 前方 0.6 m 处有 90° 急弯：开启预览后，车还在直线上就要把速度降下来；
+ * 关闭预览时同样的位姿应保持直线速度。
+ * preview_decel=0 是旧行为（预览内直接按最大曲率弯速）；0.30 是新的
+ * 制动距离包络，同样的距离允许更高的速度（到弯前才降到弯速）。 */
+static void test_preview_slows_before_corner(void)
+{
+    pure_pursuit_config_t config = test_config();
+    pure_pursuit_state_t state;
+    pure_pursuit_output_t output;
+    const pure_pursuit_point_t corner_path[] =
+    {
+        {0.0f, 0.0f, 0U}, {0.3f, 0.0f, 0U}, {0.6f, 0.0f, 0U},
+        {0.6f, 0.5f, 0U}, {0.6f, 1.0f, 0U}
+    };
+
+    config.preview_m = 0.0f;
+    pure_pursuit_init(&state);
+    (void)pure_pursuit_step(&config, &state, corner_path, 5U, 0.0f, 0.0f,
+                            0.0f, &output);
+    check_close("preview/off_speed", output.target_speed_m_s, 0.80f);
+
+    config.preview_m = 0.60f;
+    config.preview_decel_m_s2 = 0.0f;
+    pure_pursuit_init(&state);
+    (void)pure_pursuit_step(&config, &state, corner_path, 5U, 0.0f, 0.0f,
+                            0.0f, &output);
+    check_between("preview/old_speed", output.target_speed_m_s, 0.15f, 0.45f);
+
+    config.preview_decel_m_s2 = 0.30f;
+    pure_pursuit_init(&state);
+    (void)pure_pursuit_step(&config, &state, corner_path, 5U, 0.0f, 0.0f,
+                            0.0f, &output);
+    check_between("preview/braking_speed", output.target_speed_m_s, 0.55f, 0.75f);
+}
+
+/* 同一个弯，车离得越近，制动距离包络给的目标速度越低。 */
+static void test_preview_braking_distance(void)
+{
+    pure_pursuit_config_t config = test_config();
+    pure_pursuit_state_t state;
+    pure_pursuit_output_t output;
+    const pure_pursuit_point_t corner_path[] =
+    {
+        {0.0f, 0.0f, 0U}, {0.3f, 0.0f, 0U}, {0.6f, 0.0f, 0U},
+        {0.6f, 0.5f, 0U}, {0.6f, 1.0f, 0U}
+    };
+    float far_speed;
+    float near_speed;
+
+    config.preview_m = 0.60f;
+    config.preview_decel_m_s2 = 0.30f;
+
+    pure_pursuit_init(&state);
+    (void)pure_pursuit_step(&config, &state, corner_path, 5U, 0.0f, 0.0f,
+                            0.0f, &output);
+    far_speed = output.target_speed_m_s;
+
+    pure_pursuit_init(&state);
+    (void)pure_pursuit_step(&config, &state, corner_path, 5U, 0.30f, 0.0f,
+                            0.0f, &output);
+    near_speed = output.target_speed_m_s;
+
+    check_between("preview/far_speed", far_speed, 0.55f, 0.75f);
+    check_between("preview/near_speed", near_speed, 0.35f, 0.62f);
+    checks++;
+    if (!(near_speed < far_speed))
+    {
+        printf("FAIL preview/distance_order: near %.4f >= far %.4f\n",
+               near_speed, far_speed);
+        failures++;
+    }
+}
+
+/* 弯道目标上限：前方 1.5 m 内有弯时，目标压到 0.8；关闭上限时同样的
+ * 直道位姿保持 1.0。 */
+static void test_curve_speed_cap(void)
+{
+    pure_pursuit_config_t config = test_config();
+    pure_pursuit_state_t state;
+    pure_pursuit_output_t output;
+    const pure_pursuit_point_t tight_path[] =
+    {
+        {0.0f, 0.0f, 0U}, {0.5f, 0.0f, 0U},
+        {1.0f, 0.0f, 0U}, {1.5f, 0.35f, 0U}
+    };
+
+    config.speed_max_m_s = 1.0f;
+    config.ay_max_m_s2 = 2.0f;
+    config.preview_m = 1.5f;
+    config.curve_speed_max_m_s = 0.8f;
+    pure_pursuit_init(&state);
+    (void)pure_pursuit_step(&config, &state, tight_path, 4U, 0.0f, 0.0f,
+                            0.0f, &output);
+    check_between("curve_cap/on_speed", output.target_speed_m_s, 0.79f, 0.81f);
+
+    config.curve_speed_max_m_s = 0.0f;
+    pure_pursuit_init(&state);
+    (void)pure_pursuit_step(&config, &state, tight_path, 4U, 0.0f, 0.0f,
+                            0.0f, &output);
+    check_between("curve_cap/off_speed", output.target_speed_m_s, 0.95f, 1.0f);
+}
+
 /* 到达最后一个点附近即判定跑完 */
 static void test_goal_detection(void)
 {
@@ -182,7 +307,7 @@ static void test_single_point_path(void)
     pure_pursuit_config_t config = test_config();
     pure_pursuit_state_t state;
     pure_pursuit_output_t output;
-    const pure_pursuit_point_t one_point[] = {{1.0f, 0.0f}};
+    const pure_pursuit_point_t one_point[] = {{1.0f, 0.0f, 0U}};
 
     pure_pursuit_init(&state);
     check_int("single/valid", pure_pursuit_step(&config, &state, one_point, 1U,
@@ -198,7 +323,10 @@ static void test_on_top_of_target(void)
     pure_pursuit_config_t config = test_config();
     pure_pursuit_state_t state;
     pure_pursuit_output_t output;
-    const pure_pursuit_point_t two_points[] = {{1.0f, 0.0f}, {2.0f, 0.0f}};
+    const pure_pursuit_point_t two_points[] =
+    {
+        {1.0f, 0.0f, 0U}, {2.0f, 0.0f, 0U}
+    };
 
     pure_pursuit_init(&state);
     (void)pure_pursuit_step(&config, &state, two_points, 2U, 2.0f, 0.0f, 7.5f,
@@ -266,15 +394,31 @@ static void test_rejects_invalid_input(void)
     bad_config.slow_radius_m = -1.0f;
     check_int("invalid/slow_radius", pure_pursuit_step(&bad_config, &state,
         straight_path, 4U, 0.0f, 0.0f, 0.0f, &output), 0);
+    bad_config = test_config();
+    bad_config.preview_decel_m_s2 = -1.0f;
+    check_int("invalid/preview_decel", pure_pursuit_step(&bad_config, &state,
+        straight_path, 4U, 0.0f, 0.0f, 0.0f, &output), 0);
+    bad_config = test_config();
+    bad_config.curve_speed_max_m_s = -1.0f;
+    check_int("invalid/curve_speed", pure_pursuit_step(&bad_config, &state,
+        straight_path, 4U, 0.0f, 0.0f, 0.0f, &output), 0);
+    bad_config = test_config();
+    bad_config.lookahead_curve_max_m = -1.0f;
+    check_int("invalid/lookahead_curve", pure_pursuit_step(&bad_config, &state,
+        straight_path, 4U, 0.0f, 0.0f, 0.0f, &output), 0);
     check_close("invalid/output_untouched", output.target_speed_m_s, -123.0f);
 }
 
 int main(void)
 {
+    test_surface_codes();
     test_straight_ahead();
     test_offset_right_of_path();
     test_offset_left_of_path();
     test_sharp_turn_slows_down();
+    test_preview_slows_before_corner();
+    test_preview_braking_distance();
+    test_curve_speed_cap();
     test_goal_detection();
     test_index_never_goes_back();
     test_single_point_path();
