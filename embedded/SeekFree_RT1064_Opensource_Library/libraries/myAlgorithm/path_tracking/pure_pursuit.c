@@ -16,6 +16,8 @@
  * y 从 0.62 缓慢并到 0.68，κ≈0.4）不触发弯道目标上限，避免把长直道
  * 误判成弯、把直道速度压在 0.8。 */
 #define PURE_PURSUIT_CURVE_KAPPA_MIN 1.0f
+#define PURE_PURSUIT_HEADING_SLOW_DEG 60.0f
+#define PURE_PURSUIT_SPEED_CURVATURE_WINDOW_M 0.30f
 
 /* 把角度收进 [-180, 180]，跨界时走短边 */
 static float pure_pursuit_wrap_deg(float angle_deg)
@@ -39,11 +41,11 @@ static float pure_pursuit_distance(float ax, float ay, float bx, float by)
     return sqrtf(dx * dx + dy * dy);
 }
 
-/* 路径在第 index 个点处的离散曲率：相邻两段的转角除以两段平均长度，
- * kappa ≈ dtheta / ds。点距 0.05 m 时这个估计对速度限幅足够；
- * 端点、重复点或退化段返回 0。 */
-static float pure_pursuit_curvature_at(const pure_pursuit_point_t *path,
-                                       uint16_t count, uint16_t index)
+/* 路径在 index 处的有符号离散曲率，正值表示左转、负值表示右转。
+ * 平滑限速必须先保留方向再相加，否则直线上的左右交替台阶会被当成连续弯；
+ * 对外仍通过下面的绝对值接口供单点限速使用。 */
+static float pure_pursuit_signed_curvature_at(
+    const pure_pursuit_point_t *path, uint16_t count, uint16_t index)
 {
     float dx1;
     float dy1;
@@ -75,8 +77,52 @@ static float pure_pursuit_curvature_at(const pure_pursuit_point_t *path,
 
     cross = dx1 * dy2 - dy1 * dx2;
     dot = dx1 * dx2 + dy1 * dy2;
-    angle = fabsf(atan2f(cross, dot));
+    angle = atan2f(cross, dot);
     return angle / ((length1 + length2) * 0.5f);
+}
+
+static float pure_pursuit_curvature_at(const pure_pursuit_point_t *path,
+                                       uint16_t count, uint16_t index)
+{
+    return fabsf(pure_pursuit_signed_curvature_at(path, count, index));
+}
+
+/* 速度限速用带窗口平均的路径曲率。0.05 m 密点上的单点曲率噪声很大，
+ * 直接拿相邻三点会把长直线误判成弯。先累加有符号曲率，让直线上的
+ * 左右交替台阶相互抵消，再取绝对值；平滑只用于限速，不改变转向指令。 */
+static float pure_pursuit_smoothed_curvature(
+    const pure_pursuit_point_t *path, uint16_t count, uint16_t index,
+    float window_m)
+{
+    uint16_t i;
+    uint16_t samples = 0U;
+    float sum = 0.0f;
+    float arc_m = 0.0f;
+
+    if ((path == NULL) || (count == 0U) || (window_m <= 0.0f))
+    {
+        return 0.0f;
+    }
+    for (i = index; (i > 0U) && (arc_m < window_m); )
+    {
+        sum += pure_pursuit_signed_curvature_at(path, count, i);
+        samples++;
+        arc_m += pure_pursuit_distance(path[i - 1U].x_m,
+                                       path[i - 1U].y_m,
+                                       path[i].x_m, path[i].y_m);
+        i--;
+    }
+    arc_m = 0.0f;
+    for (i = index; (uint16_t)(i + 1U) < count && (arc_m < window_m); )
+    {
+        sum += pure_pursuit_signed_curvature_at(path, count, i);
+        samples++;
+        arc_m += pure_pursuit_distance(path[i].x_m, path[i].y_m,
+                                       path[i + 1U].x_m,
+                                       path[i + 1U].y_m);
+        i++;
+    }
+    return (samples > 0U) ? fabsf(sum / (float)samples) : 0.0f;
 }
 
 /* 某条曲率对应的弯速：v = sqrt(ay_max / kappa)，再限到 [min, max]。
@@ -139,9 +185,12 @@ static float pure_pursuit_preview_speed_limit(
     }
 
     /* 当前点的弯速也要算：只从 start+1 开始的话，车已经进弯时下一个点的
-     * 曲率可能已经在变小，目标会高于当前弯的实际允许速度。 */
+     * 曲率可能已经在变小，目标会高于当前弯的实际允许速度。这里必须和转向
+     * 限速使用同一套平滑曲率：20.13 回程直线只有约 1 mm 的点间数值起伏，
+     * 但原始相邻三点曲率会瞬间达到约 0.4，1/kappa 把直线误压到约 2.12 m/s。 */
     {
-        float start_curvature = pure_pursuit_curvature_at(path, count, start);
+        float start_curvature = pure_pursuit_smoothed_curvature(
+            path, count, start, PURE_PURSUIT_SPEED_CURVATURE_WINDOW_M);
 
         if (start_curvature >= PURE_PURSUIT_CURVE_KAPPA_MIN)
         {
@@ -170,7 +219,8 @@ static float pure_pursuit_preview_speed_limit(
             break;
         }
 
-        curvature = pure_pursuit_curvature_at(path, count, index);
+        curvature = pure_pursuit_smoothed_curvature(
+            path, count, index, PURE_PURSUIT_SPEED_CURVATURE_WINDOW_M);
         if (curvature >= PURE_PURSUIT_CURVE_KAPPA_MIN)
         {
             curve_detected = 1U;
@@ -428,10 +478,42 @@ uint8_t pure_pursuit_step(const pure_pursuit_config_t *config,
     }
     yaw_error_deg = pure_pursuit_wrap_deg(target_heading_deg - heading_deg);
 
-    /* 曲率估计：把前视点看成一段圆弧的终点，kappa = 2*sin(偏角)/前视距离。
-     * 直线上偏角为 0、半径为无穷，所以速度取上限；弯越急半径越小。 */
-    curvature = 2.0f * sinf(yaw_error_deg * PURE_PURSUIT_RAD_PER_DEG) /
-                lookahead_m;
+    /* 速度限速使用路径本身的几何曲率，而不是横向误差换算出的曲率。
+     * 后者在长直道上会把少量横向偏差误判成弯道，导致目标速度被困在
+     * 较低值；只有航向误差大到无法靠正常转向修正时，才叠加航向曲率
+     * 限速。转向指令仍使用前视点与 yaw_error，几何跟踪行为不变。 */
+    curvature = pure_pursuit_smoothed_curvature(
+        path, count, closest, PURE_PURSUIT_SPEED_CURVATURE_WINDOW_M);
+    if (count >= 2U)
+    {
+        uint16_t tangent_from = (closest > 0U) ?
+            (uint16_t)(closest - 1U) : closest;
+        uint16_t tangent_to = (closest + 1U < count) ?
+            (uint16_t)(closest + 1U) : closest;
+        float path_dx = path[tangent_to].x_m - path[tangent_from].x_m;
+        float path_dy = path[tangent_to].y_m - path[tangent_from].y_m;
+        float path_heading_deg;
+        float heading_delta_deg;
+
+        if ((fabsf(path_dx) > 1.0e-6f) || (fabsf(path_dy) > 1.0e-6f))
+        {
+            path_heading_deg = atan2f(path_dy, path_dx) *
+                               PURE_PURSUIT_DEG_PER_RAD;
+            heading_delta_deg = pure_pursuit_wrap_deg(path_heading_deg -
+                                                      heading_deg);
+            if (fabsf(heading_delta_deg) > PURE_PURSUIT_HEADING_SLOW_DEG)
+            {
+                float heading_curvature =
+                    2.0f * sinf(heading_delta_deg *
+                                PURE_PURSUIT_RAD_PER_DEG) / lookahead_m;
+
+                if (fabsf(heading_curvature) > fabsf(curvature))
+                {
+                    curvature = heading_curvature;
+                }
+            }
+        }
+    }
     radius = (fabsf(curvature) > PURE_PURSUIT_MIN_CURVATURE) ?
         (1.0f / fabsf(curvature)) : config->slow_radius_m;
     if (radius >= config->slow_radius_m)

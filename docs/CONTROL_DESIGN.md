@@ -40,7 +40,7 @@ the flag does not independently enter protection.
 
 The steering PID output is limited to `BALANCE_STEERING_PWM_LIMIT = 1000`
 before the feedforward term is added; the sum is then clamped together with the
-angle loop output to `BALANCE_ANGLE_PWM_LIMIT = 3500`. A large Yaw error is
+angle loop output to `BALANCE_ANGLE_PWM_LIMIT = 3800`. A large Yaw error is
 therefore dominated by the feedforward term rather than by the proportional
 gain.
 
@@ -50,8 +50,9 @@ gain.
 目标航向），`control_task` 每 5 ms 取快照传给 `app_control_step`。接管规则如下：
 
 路径点定义为 `pure_pursuit_point_t { float x_m; float y_m; uint8_t surface; }`，
-`surface=0` 表示地板、`1` 表示草地；2026-11-14 当前 test3 表共 556 点，
-其中点 450~499 共 50 点为草地，其余 506 点为地板。
+`surface=0` 表示地板、`1` 表示草地；2026-11-14 当前为 20.13 比赛五桶路径
+（`pathplanning/20.13/trajectory.json` 导出），共 551 点，全部为地板。直道
+测速表和 test3 导出仍保留，但不再是当前固件路径。
 `uint8_t` 后面有 ABI 对齐填充，按当前 ARM 编译链每个点占 12 B。当前
 `pure_pursuit` 仍只用 x/y 计算最近点、前视、曲率和速度，`surface` 只随路径保存，
 不改变跟踪或转向；后续草地策略可从路径表或前视点读取该字段。
@@ -64,10 +65,9 @@ gain.
 当前允许速度 `v_allowed = sqrt(v_curve^2 + 2 × NAV_TRACKING_PREVIEW_DECEL_M_S2 × s)`
 （`s` 为到该点的路径弧长），取所有点的最小值。当前值
 `AY_MAX=1.70 m/s²`、`DECEL=0.30 m/s²`；离散路径模拟的紧弯目标约
-0.76~0.84 m/s，直道/目标上限 2.00 m/s。当前弯道硬上限也设为 2.00，但紧弯仍由
-AY/κ 包络决定；2.00 主要抬高弯前接近段、较缓弯和出口。注意 `PREVIEW_M=1.50`、
-`DECEL=0.30` 只覆盖约 0.95 m/s 的目标降幅，若直道实际达到 2.0，弯前规划距离不足，
-需要重点验证是否会晚刹和扩大切内。
+0.76~0.84 m/s。当前逐步提速基线为直道/目标上限 **1.40 m/s**、弯道硬上限
+**1.00 m/s**，紧弯仍由 AY/κ 包络决定。`PREVIEW_M=1.50`、`DECEL=0.30`
+在当前基线下用于提前、平缓减速；提高速度上限后仍需重新检查弯前是否晚刹。
 
 另外，`NAV_TRACKING_CURVE_SPEED_MAX_M_S` 在 preview 内检测到 κ≥1.0 的
 弯时再做一次硬封顶（包括弯前接近段）；κ=1.0 的阈值避免把回程缓弯误判成弯。
@@ -83,7 +83,7 @@ AY/κ 包络决定，但弯前接近段和较缓弯段会明显快于 0.70。历
 **0.039/0.056 m**，且该趟实测弯速并未降低。由于两处改动同时进行且只有一趟，
 不能拆分归因；U 弯 roll 7.27°、航向误差 max 34.1° 仍接近余量。随后按用户要求
 把弯道/直道上限和速度环输入上限一起改为 1.50，再统一改为 2.00；AY/κ 与制动包络
-未改；2.00 版本仅完成编译，未实车验证。
+未改。2.0 首跑没有改善过线时间，现已恢复 **1.00/1.40/1.40** 基线进行逐步提速。
 
 直道上限 2026-11-11 晚曾由 **1.00 → 0.85** 试过一轮，**已回退**：`run24`
 回程 target 1.00 实际 1.2~1.5，`target_pitch` 41% 时间钉在 -97° 后倾限幅，
@@ -94,7 +94,7 @@ AY/κ 包络决定，但弯前接近段和较缓弯段会明显快于 0.70。历
 降 target 没有收益。之后把直道上限依次提到 **1.20**（run29：过线 8.39 s、1.20 m/s，
 `target_pitch=-97°` 占比 41%→23%）和 **1.40**（run31：过线 **8.08 s、1.39 m/s**，
 桶2 0.259、max|yaw| 2.77、roll 7.71、pitch 最低 -95.20，全部持平或更好）。
-`BALANCE_SPEED_TARGET_MAX_MPS` 必须同步（现为 2.0），否则速度环输入会被它截住。
+`BALANCE_SPEED_TARGET_MAX_MPS` 必须同步（现为 3.5），否则速度环输入会被它截住。
 速度提上去后目标是接近实际速度、减少长期顶在 -97° 的时间；弯道仍由
 `CURVE_SPEED_MAX` 与 AY/κ 制动包络共同限制。
 
@@ -151,7 +151,7 @@ yaw/cross-track 明显更大（见上）。同时
 安全行为刻意选择"松手保持"而不是"进保护"：**定位失效时车继续原地平衡，只是不再
 跟着路线走**（保护会直接断电，平衡车会摔倒）。姿态失效、跌倒、串口失联仍由原有
 保护逻辑接管。**终点前不再收油**（`NAV_TRACKING_END_STOP_GAIN_PER_S=0`，2026-11-11）：
-整段保持跟踪速度、全速过线，因为计时到过线为止，而当前 test3 路径的终点在线后还有约 0.75 m
+整段保持跟踪速度、全速过线，因为计时到过线为止，而当前三桶路径的终点在线后还有约 0.75 m
 余量。走到路径最后一点后 `app_nav` 仍由 `finished` 锁存把目标速度压到 0、航向保持
 路径末段方向，车会在终点后停住，而不是继续往前冲。
 
@@ -160,4 +160,4 @@ returns to Balance, the state task seeds the target Yaw from the current measure
 Yaw. The speed loop default Kp is `24`; its pitch target limit is asymmetric:
 `+10 deg` forward and `-5 deg` backward (forward was `+15` before 2026-11-07;
 the lower cap reduces the standstill acceleration overshoot), while the angle
-PWM limit is `3500`.
+PWM limit is `3800`; the motor driver itself still caps at `5000`.

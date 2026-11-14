@@ -15,11 +15,13 @@ typedef struct
     float target_tilt_deg;
     float wheel_feedforward_gain;
     float steering_feedforward_gain;
+    float filtered_target_yaw_deg;
     uint32_t speed_elapsed_ms;
     /* Previous speed-loop sample, used to derive the wheel acceleration that
      * feeds the speed loop's derivative term. */
     float last_average_speed_m_s;
     uint8_t steering_enabled;
+    uint8_t steering_target_yaw_valid;
 } app_balance_t;
 
 typedef struct

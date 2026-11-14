@@ -72,6 +72,28 @@ static const pure_pursuit_point_t straight_path[] =
     {2.0f, 0.0f, 0U}, {3.0f, 0.0f, 0U}
 };
 
+/* 比赛导出的回程直线会出现毫米级台阶。每个台阶的瞬时曲率约 0.4，
+ * 且左右方向交替；有符号平滑后应相互抵消，不能把整段压成弯道速度。 */
+static const pure_pursuit_point_t slight_ripple_path[] =
+{
+    {0.00f, 0.000f, 0U}, {0.05f, 0.000f, 0U},
+    {0.10f, 0.000f, 0U}, {0.15f, 0.000f, 0U},
+    {0.20f, 0.000f, 0U}, {0.25f, 0.000f, 0U},
+    {0.30f, 0.000f, 0U}, {0.35f, 0.000f, 0U},
+    {0.40f, 0.000f, 0U}, {0.45f, 0.000f, 0U},
+    {0.50f, 0.001f, 0U}, {0.55f, 0.001f, 0U},
+    {0.60f, 0.001f, 0U}, {0.65f, 0.001f, 0U},
+    {0.70f, 0.002f, 0U}, {0.75f, 0.002f, 0U},
+    {0.80f, 0.002f, 0U}, {0.85f, 0.002f, 0U},
+    {0.90f, 0.003f, 0U}, {0.95f, 0.003f, 0U},
+    {1.00f, 0.003f, 0U}, {1.05f, 0.003f, 0U},
+    {1.10f, 0.004f, 0U}, {1.15f, 0.004f, 0U},
+    {1.20f, 0.004f, 0U}, {1.25f, 0.004f, 0U},
+    {1.30f, 0.005f, 0U}, {1.35f, 0.005f, 0U},
+    {1.40f, 0.005f, 0U}, {1.45f, 0.005f, 0U},
+    {1.50f, 0.006f, 0U}
+};
+
 /* 沿 +X、但整条路径偏 +Y（左侧）0.5 m，用来检查横向偏差的符号 */
 static const pure_pursuit_point_t offset_path[] =
 {
@@ -132,6 +154,26 @@ static void test_offset_right_of_path(void)
                             &output);
     check_between("right/yaw_error", output.yaw_error_deg, 10.0f, 90.0f);
     check_close("right/cross_track", output.cross_track_m, -0.5f);
+    check_close("right/straight_speed", output.target_speed_m_s, 0.80f);
+}
+
+static void test_slight_path_ripple_keeps_straight_speed(void)
+{
+    pure_pursuit_config_t config = test_config();
+    pure_pursuit_state_t state;
+    pure_pursuit_output_t output;
+
+    config.lookahead_m = 0.35f;
+    config.speed_max_m_s = 3.5f;
+    config.preview_m = 1.5f;
+    config.ay_max_m_s2 = 1.8f;
+    config.curve_speed_max_m_s = 1.5f;
+    pure_pursuit_init(&state);
+    (void)pure_pursuit_step(&config, &state, slight_ripple_path,
+                            (uint16_t)(sizeof(slight_ripple_path) /
+                                       sizeof(slight_ripple_path[0])),
+                            0.20f, 0.0f, 0.0f, &output);
+    check_close("ripple/straight_speed", output.target_speed_m_s, 3.5f);
 }
 
 /* 车在路径左侧时应当往右打，横向偏差为正 */
@@ -414,6 +456,7 @@ int main(void)
     test_surface_codes();
     test_straight_ahead();
     test_offset_right_of_path();
+    test_slight_path_ripple_keeps_straight_speed();
     test_offset_left_of_path();
     test_sharp_turn_slows_down();
     test_preview_slows_before_corner();

@@ -86,6 +86,7 @@ void app_balance_set_steering_enabled(app_balance_t *control, uint8_t enabled)
         if (control->steering_enabled == 0U)
         {
             control_pid_reset(&control->steering);
+            control->steering_target_yaw_valid = 0U;
         }
     }
 }
@@ -173,9 +174,11 @@ void app_balance_init(app_balance_t *control)
     control->wheel_feedforward_gain = WHEEL_SPEED_FEEDFORWARD_PWM_PER_MPS;
     control->steering_feedforward_gain =
         BALANCE_STEERING_FEEDFORWARD_PWM_PER_DEG;
+    control->filtered_target_yaw_deg = 0.0f;
     control->speed_elapsed_ms = 0U;
     control->last_average_speed_m_s = 0.0f;
     control->steering_enabled = BALANCE_STEERING_ENABLE_DEFAULT;
+    control->steering_target_yaw_valid = 0U;
 }
 
 void app_balance_reset(app_balance_t *control)
@@ -192,6 +195,7 @@ void app_balance_reset(app_balance_t *control)
     control->target_tilt_deg = control->base_pitch_deg;
     control->speed_elapsed_ms = 0U;
     control->last_average_speed_m_s = 0.0f;
+    control->steering_target_yaw_valid = 0U;
 }
 
 void app_balance_wheel_speed_step(app_balance_t *control,
@@ -318,7 +322,25 @@ void app_balance_step(app_balance_t *control, uint8_t enabled,
                            pitch_deg, pitch_rate_dps, output);
     if (control->steering_enabled != 0U)
     {
-        yaw_error = wrap_angle_deg(target_yaw_deg - yaw_deg);
+        float target_yaw_delta_deg;
+
+        /* 路径点更新会让目标航向一帧跳约 20°，前馈和 P 项同时猛增，表现为
+         * 第 2～3 桶处车身横向抖一下。对目标航向做一阶平滑，速度与路径不变；
+         * 首次进入或保护恢复时直接用当前目标初始化，不产生从 0° 起转的假指令。 */
+        if (control->steering_target_yaw_valid == 0U)
+        {
+            control->filtered_target_yaw_deg = target_yaw_deg;
+            control->steering_target_yaw_valid = 1U;
+        }
+        else
+        {
+            target_yaw_delta_deg = wrap_angle_deg(
+                target_yaw_deg - control->filtered_target_yaw_deg);
+            control->filtered_target_yaw_deg = wrap_angle_deg(
+                control->filtered_target_yaw_deg +
+                BALANCE_STEERING_TARGET_FILTER_ALPHA * target_yaw_delta_deg);
+        }
+        yaw_error = wrap_angle_deg(control->filtered_target_yaw_deg - yaw_deg);
         steering_pwm = control_pid_step(&control->steering,
             yaw_deg + yaw_error, yaw_deg, yaw_rate_dps,
             (float)BALANCE_ANGLE_PERIOD_MS / 1000.0f);
