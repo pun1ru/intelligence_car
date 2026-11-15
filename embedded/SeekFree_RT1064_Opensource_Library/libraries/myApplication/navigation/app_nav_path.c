@@ -603,15 +603,20 @@ float app_nav_path_speed_limit(uint16_t index)
     float phase;
 
     /* 11.01 路径：第 1 桶约在 index 41，第 2 桶转弯约在 index 80。
-     * 从 index 20 提前限到 1.30 m/s，并保持到 index 100，给减速和转向
-     * 留出距离。第 3 桶约在 index 115、第 4 桶转弯约在 index 147，
-     * index 115～155 限到 1.50 m/s。第 4～5 桶接近段 index 156～184
+     * 从 index 20 提前限到 1.30 m/s，并保持到 index 80，给减速和转向
+     * 留出距离。第 2～3 桶 index 81～114 限到 1.50 m/s；第 3 桶约在
+     * index 115、第 4 桶转弯约在 index 147，index 115～155 也限到
+     * 1.50 m/s。第 4～5 桶接近段 index 156～184
      * 用 smoothstep 从 1.50 平滑升到 1.80 m/s（全局弯道上限仍为 1.70）；
      * U 弯入口约在 index 185、最紧处约在 index 205，
-     * 从 185 起局部上限 1.00 m/s。 */
-    if ((index >= 20U) && (index <= 100U))
+     * 从 185 起局部上限 1.40 m/s。 */
+    if ((index >= 20U) && (index <= 80U))
     {
         return 1.30f;
+    }
+    if ((index >= 81U) && (index <= 114U))
+    {
+        return 1.50f;
     }
     if ((index >= 115U) && (index <= 155U))
     {
@@ -625,7 +630,7 @@ float app_nav_path_speed_limit(uint16_t index)
     }
     if ((index >= 185U) && (index <= 230U))
     {
-        return 1.00f;
+        return 1.40f;
     }
     return 0.0f;
 }
