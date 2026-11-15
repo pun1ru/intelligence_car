@@ -5,7 +5,7 @@
 /*
  * 导航路径表（改这里，只改这里）
  *
- * 当前为 pathplanning/9.51/trajectory.json 导出的比赛五桶路径。
+ * 当前为 pathplanning/11.01/trajectory.json 导出的比赛五桶路径。
  *   5 个锥桶：
  *     (2.00,-0.35)R
  *     (4.00,-0.35)L
@@ -14,9 +14,9 @@
  *     (9.00,-1.60)R
  *   起跑线 x=0.30；末点 (-0.350,-2.372)。
  *   起点前约 1.0 m 保持直线，再平滑进入第 1 桶。
- *   416 点、点距 0.05 m，fingerprint 8b24ee74，全部为地板。
- *   到过线约 19.990 m，规划通行时间约 33.822 s，线后尾段 0.75 m；
- *   最大曲率约 2.070 1/m，拓扑、间隙和动力学检查均通过。
+ *   416 点、点距 0.05 m，fingerprint 0b15097a，全部为地板。
+ *   到过线约 20.007 m，规划通行时间约 33.851 s，线后尾段 0.75 m；
+ *   最大曲率约 2.081 1/m，拓扑、间隙和动力学检查均通过。
  *   安全余量为 0.10 m，锥桶最小余量约 0.10～0.15 m。
  * 坐标相对进入导航时的发车位置：+X 向前，+Y 向左，单位 m。
  */
@@ -580,8 +580,8 @@ static const pure_pursuit_point_t nav_path_points[] =
 };
 #endif
 
-/* 9.51 导出的路径表，与 pathplanning/9.51/nav_path_points.inc 逐字节一致。 */
-#include "nav_path_points_9_51.inc"
+/* 11.01 导出的路径表，与 pathplanning/11.01/nav_path_points.inc 逐字节一致。 */
+#include "nav_path_points_11_01.inc"
 
 uint16_t app_nav_path_count(void)
 {
@@ -599,12 +599,27 @@ const pure_pursuit_point_t *app_nav_path_points(void)
 
 float app_nav_path_speed_limit(uint16_t index)
 {
-    /* 9.51 路径：第 1 桶约在 index 41，第 2 桶转弯约在 index 80。
+    /* 11.01 路径：第 1 桶约在 index 41，第 2 桶转弯约在 index 80。
      * 从 index 20 提前限到 1.30 m/s，并保持到 index 100，给减速和转向
-     * 留出距离；该区间外返回 0，不改变其他弯道和回程直道。 */
+     * 留出距离。第 3 桶约在 index 115、第 4 桶转弯约在 index 147，
+     * index 115～155 限到 1.30 m/s。第 4～5 桶接近段 index 156～184
+     * 提高到 1.40 m/s；U 弯入口约在 index 185、最紧处约在 index 205，
+     * 从 185 起局部上限 1.00 m/s。 */
     if ((index >= 20U) && (index <= 100U))
     {
         return 1.30f;
+    }
+    if ((index >= 115U) && (index <= 155U))
+    {
+        return 1.30f;
+    }
+    if ((index >= 156U) && (index <= 184U))
+    {
+        return 1.40f;
+    }
+    if ((index >= 185U) && (index <= 230U))
+    {
+        return 1.00f;
     }
     return 0.0f;
 }
