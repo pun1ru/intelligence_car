@@ -116,7 +116,7 @@
  * 倾倒，现回退 3.50。这个钳位在
  * app_balance_step 里作用于速度环输入，
  * 导航上限、弯道上限和这里必须一起改。 */
-#define BALANCE_SPEED_TARGET_MAX_MPS 3.5f
+#define BALANCE_SPEED_TARGET_MAX_MPS 3.65f
 #define WHEEL_SPEED_KP               5000.0f
 #define WHEEL_SPEED_KI               0.0f
 #define WHEEL_SPEED_KD               100.0f
@@ -243,7 +243,7 @@
  * 1.20（晚，run29）→ 1.40（晚，run31：过线 8.08 s、1.39 m/s）→
  * 1.50 → 2.00（2026-11-14 试验）→ 1.40 基线 → 1.60 → 1.70 → 1.80 →
  * 1.90 → 2.00 → 2.20 → 2.40 → 2.70 → 3.00 → 3.50 → 3.80（实车后仰倾倒，
- * 已回退）→ **3.50**（当前直道上限）。
+ * 已回退）→ 3.50 → 3.60 → **3.65**（当前直道上限，继续单变量验证）。
  * run29（1.20）：过线 8.39 s / 1.20、`target_pitch=-97°` 占比 41%→23%；
  * run31（1.40）：过线 8.08 s / 1.39、桶2 0.259、max|yaw| 2.77、roll 7.71、
  * pitch 最低 -95.20——比 1.20 快 0.31 s，安全指标全部持平或更好。
@@ -255,7 +255,7 @@
  * 从 1.50 再提到 2.00 m/s 试验；2.0 首跑没有改善过线时间，现恢复 1.40。
  * 上限受 BALANCE_SPEED_TARGET_MAX_MPS（**3.5**）约束——改直道上限时两者必须同步，
  * 否则速度环输入会被截住。 */
-#define NAV_TRACKING_SPEED_MAX_M_S   3.50f
+#define NAV_TRACKING_SPEED_MAX_M_S   3.65f
 #define NAV_TRACKING_SPEED_MIN_M_S   0.15f
 /* 弯道目标上限：preview 前方 1.5 m 内检测到 κ≥1.0 的弯时，目标速度压到
  * 该值，包括弯前接近段；直道仍用 SPEED_MAX。1.10 实测未提速且俯仰饱和更多，
