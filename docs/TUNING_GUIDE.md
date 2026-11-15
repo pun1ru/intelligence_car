@@ -167,7 +167,9 @@
 
 **倾角限幅**：前倾最多 +10°、后倾最多 -5°（`BALANCE_TARGET_TILT_FORWARD_MAX_DEG` / `BACKWARD_MAX_DEG`）。前倾于 2026-11-07 由 15° 降到 10°，用于压起步超调；若起步太肉可回到 12°，若峰值仍大再降到 8°。
 
-**比赛五桶路径**：当前 `app_nav_path.c` 使用 `pathplanning/22.32/trajectory.json` 导出的 22.32 五桶比赛路径（547 点，fingerprint `bb060abc`，安全余量 0.15 m，线后尾段 7.05 m）。当前速度参数为直道/速度环上限 3.50、弯道 1.50、AY 1.80、加速度 1.60、前视 0.35。3.80 直道目标已因连续后仰倾倒回退。当前结论是 Kp=24 / Ki=3、前倾限幅 10°。
+**比赛五桶路径**：当前 `app_nav_path.c` 使用 `pathplanning/9.51/trajectory.json` 导出的五桶比赛路径（416 点，fingerprint `8b24ee74`，安全余量 0.10 m，线后尾段 0.75 m），起点前约 1.0 m 为直线。当前速度参数为直道/速度环上限 3.50、弯道 1.70、AY 2.50、加速度 1.60、前视 0.35。当前结论是 Kp=24 / Ki=3、前倾限幅 10°。
+
+**第 1～2 桶局部限速**：9.51 路径索引 20～100 的额外目标上限为 **1.30 m/s**。该限制通过 `app_nav_path_speed_limit()` 生效，用于从第 1 桶前提前减速并保持到第 2 桶后；换路径后必须同步更新索引范围。
 
 ### 现象对照表
 
@@ -187,10 +189,10 @@
 | --- | --- | --- |
 | `NAV_TRACKING_LOOKAHEAD_FIXED_M` | **0.35** | 比赛路径提速阶段由 0.30 提高到 0.35；弯内仍由曲线前视上限收回 |
 | `NAV_TRACKING_SPEED_MAX_M_S` | **3.50** | 3.80 连续后仰倾倒，回退已验证稳定值 |
-| `NAV_TRACKING_CURVE_SPEED_MAX_M_S` | **1.50** | 21.38 轨迹连续两趟稳定后恢复 |
+| `NAV_TRACKING_CURVE_SPEED_MAX_M_S` | **1.70** | 按用户要求提高到 1.70 |
 | `NAV_TRACKING_ACCEL_M_S2` | **1.60** | 1.80 实车后仰倾倒，回退稳定值 |
 | `NAV_TRACKING_PREVIEW_M` | 1.50 m | 制动距离预览的最远距离；0=关闭 |
-| `NAV_TRACKING_PREVIEW_AY_MAX_M_S2` | 1.80 | 弯速允许的横向加速度：`v_curve = sqrt(AY_MAX / kappa)`；继续多趟验证 1.80 |
+| `NAV_TRACKING_PREVIEW_AY_MAX_M_S2` | **2.50** | 弯速允许的横向加速度：`v_curve = sqrt(AY_MAX / kappa)` |
 | `NAV_TRACKING_PREVIEW_DECEL_M_S2` | 0.30 | 预览包络的规划减速度：`v_allowed = sqrt(v_curve² + 2·DECEL·s)`；0=退回旧版“看到弯就按弯速” |
 | `NAV_TRACKING_SLOW_RADIUS_M` | 0.45 | 几何曲率限速的慢速半径 |
 
@@ -251,10 +253,10 @@ run19（同一版）回程 yaw 已收敛到 ±0.5 rad/s、cross-track ±0.01 m�
 
 | 参数 | 作用 | 默认 |
 | --- | --- | --- |
-| `Kp` | Yaw 误差 → 差速量 | 30 |
+| `Kp` | Yaw 误差 → 差速量 | **25** |
 | `Ki` | 消除转向稳态误差 | 2 |
 | `Kd` | 抑制过冲 | **2**（2026-11-11 由 0→2→3→2；3.0 回程更抖，退回 2.0） |
-| **前馈** | Yaw 误差直接乘增益，加在 PID 输出上 | 10 PWM/度 |
+| **前馈** | Yaw 误差直接乘增益，加在 PID 输出上 | **7 PWM/度** |
 | **目标航向平滑** | 抑制路径点切换造成的瞬时猛打方向 | α=0.25 / 5 ms |
 
 **上位机上要先用 `Enable steering loop` 打开转向环**（默认关闭）。

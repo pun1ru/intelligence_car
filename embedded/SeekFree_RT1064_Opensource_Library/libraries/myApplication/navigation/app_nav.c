@@ -256,6 +256,12 @@ void app_nav_step(app_nav_state_t *state, const app_pose_t *pose, float dt_s)
         app_nav_wrap_deg(pose->yaw_offset_deg + output.target_heading_deg);
     state->command.cross_track_m = output.cross_track_m;
     state->command.target_index = output.target_index;
+    speed_limit = app_nav_path_speed_limit(state->pursuer.index);
+    if ((speed_limit > 0.0f) &&
+        (state->command.target_speed_m_s > speed_limit))
+    {
+        state->command.target_speed_m_s = speed_limit;
+    }
 
     /* 跑完就锁存：要么进入了终点判定半径，要么已经冲过终点。
      * 锁存后一直保持到 app_nav_reset（换路径/重新发车）。 */

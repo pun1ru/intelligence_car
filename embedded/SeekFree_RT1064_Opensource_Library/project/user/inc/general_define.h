@@ -138,7 +138,7 @@
 /* 转向环：PID 输出先限幅 ±BALANCE_STEERING_PWM_LIMIT(1000)，
  * 再叠加前馈后与角度环一起按 ±BALANCE_ANGLE_PWM_LIMIT(3500) 限幅，
  * 所以大角度转向主要靠 BALANCE_STEERING_FEEDFORWARD_PWM_PER_DEG。 */
-#define BALANCE_STEERING_KP          30.0f
+#define BALANCE_STEERING_KP          25.0f
 #define BALANCE_STEERING_KI          2.0f
 /* 2026-11-11 run07：弯道 0.8 m/s 下 yaw rate ±4.8 rad/s、cross-track 0.105 m，
  * 转向环 Kd=0 欠阻尼。加 2.0 后 run14 弯道 yaw 降到 3.8 rad/s；再加到 3.0
@@ -147,7 +147,7 @@
 #define BALANCE_STEERING_KD          2.0f
 #define BALANCE_STEERING_PWM_LIMIT   1000.0f
 #define BALANCE_STEERING_PWM_POLARITY 1.0f
-#define BALANCE_STEERING_FEEDFORWARD_PWM_PER_DEG 10.0f
+#define BALANCE_STEERING_FEEDFORWARD_PWM_PER_DEG 7.0f
 /* 导航目标航向的一阶平滑系数（每 5 ms 更新）。只削掉路径点切换造成的
  * 20°级瞬时跳变，稳态弯道和直道修正不受影响。0.25 对应约 17 ms 时间常数。 */
 #define BALANCE_STEERING_TARGET_FILTER_ALPHA 0.25f
@@ -266,7 +266,7 @@
  * 前视提高到 0.35 后，按用户要求继续提高到 1.30；随后在 1.50 下多趟
  * 出现第 2～3 桶横摆、转向饱和和后段倾倒，曾回退到 1.20 验证稳定；
  * 21.38 新轨迹与目标航向平滑连续两趟通过后，按用户要求恢复到 1.50。 */
-#define NAV_TRACKING_CURVE_SPEED_MAX_M_S 1.50f
+#define NAV_TRACKING_CURVE_SPEED_MAX_M_S 1.70f
 /* 几何曲率限速的慢速半径：R<此值时 v=speed_max*(R/SLOW_RADIUS)。
  * 2026-11-11 从 0.50 降到 0.45，让最紧弯的几何限速不低于 preview 的 0.8；
  * 否则 speed_max=1.0 时 R≈0.376 的桶1会被几何项压到 0.75。 */
@@ -288,7 +288,7 @@
  * PREVIEW_M=1.50、DECEL=0.30 只覆盖约 0.95 m/s 的目标降幅；若直道跑满
  * 2.00，弯前规划距离不足，可能晚刹，需实车重点检查。 */
 #define NAV_TRACKING_PREVIEW_M            1.50f
-#define NAV_TRACKING_PREVIEW_AY_MAX_M_S2  1.80f
+#define NAV_TRACKING_PREVIEW_AY_MAX_M_S2  2.50f
 #define NAV_TRACKING_PREVIEW_DECEL_M_S2   0.30f
 #define NAV_TRACKING_GOAL_RADIUS_M   0.10f
 #define VEHICLE_ARM_PITCH_MAX_DEG    10.0f

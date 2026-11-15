@@ -5,18 +5,19 @@
 /*
  * 导航路径表（改这里，只改这里）
  *
- * 当前为 pathplanning/22.32/trajectory.json 导出的比赛五桶路径。
+ * 当前为 pathplanning/9.51/trajectory.json 导出的比赛五桶路径。
  *   5 个锥桶：
- *     (2.00, 0.00)R
- *     (4.00, 0.00)L
- *     (5.50, 0.00)R
- *     (7.00, 0.00)L
- *     (9.00,-1.25)R
- *   起跑线 x=0.30；末点 (-6.750,-2.138)。
- *   547 点、点距 0.05 m，fingerprint bb060abc，全部为地板。
- *   到过线约 20.270 m，规划通行时间约 18.284 s，线后尾段 7.05 m；
- *   最大曲率约 2.394 1/m，拓扑、间隙和动力学检查均通过。
- *   安全余量为 0.15 m，锥桶最小余量约 0.150～0.172 m。
+ *     (2.00,-0.35)R
+ *     (4.00,-0.35)L
+ *     (5.50,-0.35)R
+ *     (7.00,-0.35)L
+ *     (9.00,-1.60)R
+ *   起跑线 x=0.30；末点 (-0.350,-2.372)。
+ *   起点前约 1.0 m 保持直线，再平滑进入第 1 桶。
+ *   416 点、点距 0.05 m，fingerprint 8b24ee74，全部为地板。
+ *   到过线约 19.990 m，规划通行时间约 33.822 s，线后尾段 0.75 m；
+ *   最大曲率约 2.070 1/m，拓扑、间隙和动力学检查均通过。
+ *   安全余量为 0.10 m，锥桶最小余量约 0.10～0.15 m。
  * 坐标相对进入导航时的发车位置：+X 向前，+Y 向左，单位 m。
  */
 #define APP_NAV_PATH_DEFINED 1
@@ -579,8 +580,8 @@ static const pure_pursuit_point_t nav_path_points[] =
 };
 #endif
 
-/* 22.32 导出的路径表，与 pathplanning/22.32/nav_path_points.inc 逐字节一致。 */
-#include "nav_path_points_22_32.inc"
+/* 9.51 导出的路径表，与 pathplanning/9.51/nav_path_points.inc 逐字节一致。 */
+#include "nav_path_points_9_51.inc"
 
 uint16_t app_nav_path_count(void)
 {
@@ -594,4 +595,16 @@ uint16_t app_nav_path_count(void)
 const pure_pursuit_point_t *app_nav_path_points(void)
 {
     return nav_path_points;
+}
+
+float app_nav_path_speed_limit(uint16_t index)
+{
+    /* 9.51 路径：第 1 桶约在 index 41，第 2 桶转弯约在 index 80。
+     * 从 index 20 提前限到 1.30 m/s，并保持到 index 100，给减速和转向
+     * 留出距离；该区间外返回 0，不改变其他弯道和回程直道。 */
+    if ((index >= 20U) && (index <= 100U))
+    {
+        return 1.30f;
+    }
+    return 0.0f;
 }
