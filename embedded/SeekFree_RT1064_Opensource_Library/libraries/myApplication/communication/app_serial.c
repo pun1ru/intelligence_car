@@ -92,10 +92,10 @@ uint8_t app_serial_encode_telemetry(const app_serial_telemetry_t *data,
     put_scaled(frame, 12U, data->roll_deg, SERIAL_ANGLE_UNITS_PER_DEG);
     put_scaled(frame, 14U, data->pitch_deg, SERIAL_ANGLE_UNITS_PER_DEG);
     put_scaled(frame, 16U, data->yaw_deg, SERIAL_ANGLE_UNITS_PER_DEG);
-    put_scaled(frame, 18U, data->pitch_rate_dps, SERIAL_RATE_UNITS_PER_DPS);
-    put_scaled(frame, 20U, data->gyro_x_dps, SERIAL_RATE_UNITS_PER_DPS);
-    put_scaled(frame, 22U, data->gyro_y_dps, SERIAL_RATE_UNITS_PER_DPS);
-    put_scaled(frame, 24U, data->gyro_z_dps, SERIAL_RATE_UNITS_PER_DPS);
+    put_scaled(frame, 18U, data->pitch_rate_dps, SERIAL_TELEMETRY_RATE_UNITS_PER_DPS);
+    put_scaled(frame, 20U, data->gyro_x_dps, SERIAL_TELEMETRY_RATE_UNITS_PER_DPS);
+    put_scaled(frame, 22U, data->gyro_y_dps, SERIAL_TELEMETRY_RATE_UNITS_PER_DPS);
+    put_scaled(frame, 24U, data->gyro_z_dps, SERIAL_TELEMETRY_RATE_UNITS_PER_DPS);
     put_scaled(frame, 26U, data->acc_x_g, SERIAL_ACCEL_UNITS_PER_G);
     put_scaled(frame, 28U, data->acc_y_g, SERIAL_ACCEL_UNITS_PER_G);
     put_scaled(frame, 30U, data->acc_z_g, SERIAL_ACCEL_UNITS_PER_G);

@@ -13,7 +13,7 @@ import math
 COMMAND_SYNC = b"\xa5\x5a"
 TELEMETRY_SYNC = b"\x5a\xa5"
 TELEMETRY_LENGTH = 52
-VERSION = 1
+VERSION = 2
 TYPE_TELEMETRY = 0x80
 HEARTBEAT = 0
 STATE = 1
@@ -201,9 +201,9 @@ def decode_telemetry(frame: bytes) -> Telemetry:
         uptime_ms=struct.unpack_from("<I", frame, 6)[0],
         control_mode=frame[10], vehicle_mode=frame[11],
         roll_deg=values[0] / 100, pitch_deg=values[1] / 100,
-        yaw_deg=values[2] / 100, pitch_rate_dps=values[3] / 100,
-        gyro_x_dps=values[4] / 100, gyro_y_dps=values[5] / 100,
-        gyro_z_dps=values[6] / 100,
+        yaw_deg=values[2] / 100, pitch_rate_dps=values[3] / 10,
+        gyro_x_dps=values[4] / 10, gyro_y_dps=values[5] / 10,
+        gyro_z_dps=values[6] / 10,
         acc_x_g=values[7] / 1000, acc_y_g=values[8] / 1000,
         acc_z_g=values[9] / 1000,
         left_speed_m_s=values[10] / 1000,

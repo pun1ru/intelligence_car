@@ -47,13 +47,15 @@
 | 推断侧别 | "按路线推断侧别"：按已画路线重设每个锥桶的侧别 |
 | 其他 | 方向键微调 0.01 m（Shift 0.05 m）、`F` 适应窗口、`Ctrl+Z/Y` 撤销重做、`Ctrl+S/O` 存取工程、`Ctrl+E` 导出、滚轮缩放、中键平移、可勾选吸附 0.05 m 网格 |
 
+参数面板和锥桶表里的数值框/下拉框不响应滚轮：滚轮经过它们时只滚动所在面板/表格，不会改数值或选项；画布上的滚轮仍然是缩放。
+
 **路线只是优化器的初始值和绕桶意图**，最终路径由优化器决定。不画路线时工具自动生成一条。绿色实线是你画的路线，虚线是它对应的初始样条；路线与锥桶侧别矛盾时变红并提示，规划前会弹窗让你选"按路线推断侧别并规划"、忽略或取消。
 
 ### 3.3 参数
 
 左侧"车辆"和"规划"参数每项下面都有一行灰色说明，鼠标悬停也有提示，这里不重复。几点提醒：
 
-- 只有轮距、`v_max=0.6`、纵向加速度 0.6、减速度 0.36 来自仓库已有记录。`jerk_max`、`wheel_acc_max`、`omega_max`、`alpha_max`、`kappa_max`、锥桶半径、安全余量都是**占位值**，没有实测依据，请按实车改。
+- 车辆能力参数已按实车标定并保存（`project.json` 和 `11.01.json`）：`v_max` 3.65、`ay_max` 4.7、`a_acc` 1.7、`a_dec` 1.6、`wheel_speed_max` 4.3、`wheel_acc_max` 5.0、`omega_max` 6.0、`alpha_max` 40、`jerk_max` 10。`jerk_max` 低于约 10 时规划器会 `slp-not-converged`（jerk 3 实测违反约 81）；`kappa_max` 2.5、锥桶半径、安全余量仍按赛道/实车调整。
 - 碰撞半径默认 = 轮距/2（"车体按轮距算"）。实际车身更宽时请取消"自动"并填大。
 - "额外安全余量"用来吸收跟踪误差。固件现有跟踪器实测内切约 5 cm、出弯外摆约 12 cm，余量太小会贴桶。
 - 整场默认地面（floor/grass）和草地分区目前只做标识。
@@ -113,11 +115,13 @@ run_pathplanning.bat run my.json --out D:\out   # 规划并导出（验证未通
 | 文件 | 内容 | 谁用 |
 | --- | --- | --- |
 | `trajectory.h` / `trajectory.c` | `TrajectoryPoint{float x,y,yaw,curvature,velocity;}` 的 `const` 数组 `trajectory_points[]`，点数/过线点序号/点距/指纹宏，以及单独的 `trajectory_surface[]`（0=平整、1=草地） | 固件（方式 B） |
-| `nav_path_points.inc` | 与固件现有路径表同格式的 `{x,y,surface}` 表（surface 0=地板、1=草地） | 固件（方式 A）、上位机显示 |
+| `nav_path_points.inc` | 与固件现有路径表同格式的 `{x,y,surface}` 表（surface 0=地板、1=草地），外加每点速度上限 `nav_path_speed_cm_s[]`（0.01 m/s，来自规划器速度剖面） | 固件（方式 A）、上位机显示 |
 | `trajectory.csv` / `.json` | 全部点、验证报告、工程参数、指纹 | 复盘、留档 |
 | `analysis.png` | 轨迹与锥桶安全区、曲率、速度、加速度、jerk、轮速（命令行还会有 `time.png`） | 看图 |
 
-单位：x/y = m，yaw = 度，curvature = 1/m，velocity = m/s。`TRAJECTORY_FINISH_INDEX` 是过线点序号，之后是制动尾段。`TRAJECTORY_FINGERPRINT` 是路径指纹，用来核对"烧进去的是不是这一份"。占用只读段（flash）：以本文示例的 163 点为例，实测 `trajectory_points` 3260 字节、`trajectory_surface` 163 字节（armclang 编译后 `fromelf` 查看）。点距 0.05 m，路径越长占用越大。
+单位：x/y = m，yaw = 度，curvature = 1/m，velocity = m/s。`TRAJECTORY_FINISH_INDEX` 是过线点序号，之后是制动尾段。
+
+每点限速表默认取规划器速度剖面，导出时可用 `speed_scale / speed_min_mps / speed_max_mps` 缩放和限幅。固件 `NAV_PATH_SPEED_TABLE_ENABLE=1` 时，比赛模式（`NAV_TEST_PATH_MODE=0`）的 `app_nav_path_speed_limit()` 直接读这张表；设为 0 则回退到手写索引区间。**前提**：规划器 `vehicle` 里的 `v_max / ay_max / a_acc / a_dec` 必须按实车能力标定，否则限速会偏保守或偏乐观。`TRAJECTORY_FINGERPRINT` 是路径指纹，用来核对"烧进去的是不是这一份"。占用只读段（flash）：以本文示例的 163 点为例，实测 `trajectory_points` 3260 字节、`trajectory_surface` 163 字节（armclang 编译后 `fromelf` 查看）。点距 0.05 m，路径越长占用越大。
 
 ## 6. 接入嵌入式工程
 
@@ -134,7 +138,7 @@ static const pure_pursuit_point_t nav_path_points[] =
 };
 ```
 
-`app_nav_path_count()` / `app_nav_path_points()` 把它交给 `app_nav`，再传给 `pure_pursuit_step`。**固件当前只用 x、y 做跟踪**：目标速度由跟踪器自己按几何曲率估算（再叠加终点收油和 0.6 m/s² 加速度限幅），目标航向由"车指向前视点"算出，转向没有曲率前馈。`surface` 已随点保存（0=地板、1=草地），但草地控制逻辑尚未实现；导出的 `yaw / curvature / velocity` 也仍不会被使用。
+`app_nav_path_count()` / `app_nav_path_points()` 把它交给 `app_nav`，再传给 `pure_pursuit_step`。**固件当前只用 x、y 做几何跟踪**：目标速度由跟踪器的曲率/制动包络给出，再被路径表里的 `nav_path_speed_cm_s[]` 逐点上限截住（比赛模式）；目标航向由"车指向前视点"算出，转向没有曲率前馈。`surface` 已随点保存（0=地板、1=草地），但草地控制逻辑尚未实现；`yaw / curvature` 仍不参与控制，`velocity` 已作为每点限速表的来源。
 
 旧的两字段 `{x,y}` 路径表仍能编译，C 会把缺省字段初始化为 0；新导出统一写
 `{x, y, 0U}` 或 `{x, y, 1U}`，建议直接替换成新格式，避免"默认值"被误认为已标草地。
@@ -143,15 +147,15 @@ static const pure_pursuit_point_t nav_path_points[] =
 
 这是现在就能用的方式，格式与固件完全一致。
 
-1. 用文本编辑器打开导出的 `nav_path_points.inc`，内容就是完整的 `static const pure_pursuit_point_t nav_path_points[] = { ... };`。
-2. 打开 `app_nav_path.c`，用它**整体替换**原来的 `nav_path_points[]` 定义（从 `static const pure_pursuit_point_t nav_path_points[] =` 到对应的 `};`）。保留 `#define APP_NAV_PATH_DEFINED 1` 和下面的 `app_nav_path_count()` 等函数。
-3. 更新文件顶部关于"当前测试路径"的注释，写明新路径来自哪份工程、指纹是多少。
-4. Keil 里**保存**后重新编译、烧录（改完不保存再下载会烧旧文件）。
-5. 上位机会自动读这个文件画灰色参考线，能直接看到新路径（已用上位机同款解析规则在替换后的文件上核对过，解析出的点数与导出一致）。
+1. 打开选中的路径 inc（比赛路径是 `libraries/myApplication/navigation/nav_path_points_11_01_runup093.inc`，测试模式对应各自文件）。导出的 inc 包含 `nav_path_points[]` 和 `nav_path_speed_cm_s[]` 两个数组。
+2. 用新导出的内容整体替换该 inc（点表 + 限速表）；`uint16_t` 由 `app_nav_path.c` 已有的头文件链提供。
+3. 把 `NAV_TEST_PATH_MODE` 设为 **0**（比赛路径），并保持 `NAV_PATH_SPEED_TABLE_ENABLE=1`；若想回退手写限速，设 `NAV_PATH_SPEED_TABLE_ENABLE=0`。
+4. 更新 `app_nav_path.c` 顶部关于路径来源的注释（工程文件、指纹、点数）。
+5. Keil 里**保存**后重新编译、烧录（改完不保存再下载会烧旧文件）。
 
 需要知道：
 
-- 终点就是表里最后一个点（制动尾段末端）。固件走到那里会停下，收油规则是 `v ≤ NAV_TRACKING_END_STOP_GAIN_PER_S × 剩余距离`（当前增益 0.6/s，见 `general_define.h`），即从离终点 `v_max / 增益` 处开始降速（`v_max = 0.6 m/s` 时约 1 m）。表里最后一个点在起跑线之后 0.45 m 左右，所以车过起跑线时**已经在减速**，**规划里的"过线不停车"目前不会生效**。
+- 终点就是表里最后一个点。当前 `NAV_TRACKING_END_STOP_GAIN_PER_S=0`（关闭提前收油），车保持目标速度过线，到最后一个点后由 `finished` 锁存把目标速度压到 0；计时到过线为止，线后的制动尾段不影响成绩。
 - 点距 0.05 m，固件前视 0.15~0.30 m，满足"前视不小于 2 倍点距"。
 
 ### 6.3 方式 B：把路径点扩展成五维数组 `TrajectoryPoint`

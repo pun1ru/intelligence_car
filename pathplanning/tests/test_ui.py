@@ -187,6 +187,52 @@ class SceneTests(unittest.TestCase):
 
 
 @unittest.skipUnless(HAVE_QT, "需要 PySide6")
+@unittest.skipUnless(HAVE_QT, "需要 PySide6")
+class WheelGuardTests(unittest.TestCase):
+    def test_wheel_scrolls_panel_instead_of_changing_values(self):
+        from PySide6.QtCore import QPoint, QPointF, Qt
+        from PySide6.QtGui import QWheelEvent
+        from PySide6.QtWidgets import (QComboBox, QDoubleSpinBox, QScrollArea,
+                                       QVBoxLayout, QWidget)
+        from ui.wheel_guard import WheelGuard
+
+        application = app()
+        guard = WheelGuard(application)
+        application.installEventFilter(guard)
+        self.addCleanup(application.removeEventFilter, guard)
+
+        area = QScrollArea()
+        area.resize(300, 120)
+        content = QWidget()
+        layout = QVBoxLayout(content)
+        spin = QDoubleSpinBox()
+        spin.setRange(0.0, 10.0)
+        spin.setValue(5.0)
+        combo = QComboBox()
+        combo.addItems(["a", "b", "c"])
+        for _ in range(25):
+            layout.addWidget(QWidget())
+        layout.addWidget(spin)
+        layout.addWidget(combo)
+        for _ in range(25):
+            layout.addWidget(QWidget())
+        area.setWidget(content)
+        area.show()
+        application.processEvents()
+        bar = area.verticalScrollBar()
+        before = bar.value()
+
+        for widget in (spin, combo):
+            QApplication.sendEvent(widget, QWheelEvent(
+                QPointF(5, 5), QPointF(5, 5), QPoint(0, 0), QPoint(0, -120),
+                Qt.NoButton, Qt.NoModifier, Qt.NoScrollPhase, False))
+        application.processEvents()
+        self.assertEqual(spin.value(), 5.0)
+        self.assertEqual(combo.currentIndex(), 0)
+        self.assertGreater(bar.value(), before)
+        area.close()
+
+
 class HelperTests(unittest.TestCase):
     def test_thin_polyline_keeps_endpoints(self):
         pts = [[0.01 * i, 0.0] for i in range(101)]

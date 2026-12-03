@@ -98,7 +98,7 @@ DRAW_PERIOD_S = 0.2
 TIMEOUT_NOTICE = "Telemetry timeout; vehicle keeps running (no auto-protect)."
 # 显示在窗口标题里。桌面上存在多份仓库副本，靠这个标记一眼看出窗口跑的是哪份
 # 代码：标题里没有这个标记，就说明打开的是旧副本或改动前的旧进程。
-UI_VERSION = "v16-autonav"
+UI_VERSION = "v18-wheelguard"
 MODES = ("Button", "Serial", "Calibration")
 STATES = ("Protect", "Balance", "Navigation", "Support")
 CHARTS = (
@@ -228,6 +228,7 @@ class Console(tk.Tk):
         connection.grid(row=0, column=0, sticky="ew")
         self.ports = ttk.Combobox(connection, textvariable=self.port_name, width=22)
         self.ports.grid(row=0, column=0, padx=(0, 6))
+        self._block_mouse_wheel(self.ports)
         ttk.Button(connection, text="Refresh", command=self.refresh_ports).grid(
             row=0, column=1, padx=3)
         self.connect_button = ttk.Button(
@@ -311,11 +312,13 @@ class Console(tk.Tk):
             pid, textvariable=self.pid_controller, state="readonly", width=18,
             values=("Wheel speed loop", "Angle loop", "Speed loop", "Steering loop"))
         self.pid_controller_box.grid(row=0, column=1, padx=4)
+        self._block_mouse_wheel(self.pid_controller_box)
         ttk.Label(pid, text="Gain").grid(row=0, column=2, sticky="w")
         self.pid_gain_box = ttk.Combobox(
             pid, textvariable=self.pid_gain, state="readonly", width=7,
             values=("Kp", "Ki", "Kd"))
         self.pid_gain_box.grid(row=0, column=3, padx=4)
+        self._block_mouse_wheel(self.pid_gain_box)
         ttk.Label(pid, text="Value").grid(row=0, column=4, sticky="w")
         ttk.Entry(pid, textvariable=self.pid_value, width=10).grid(row=0, column=5, padx=4)
         ttk.Button(pid, text="Apply PID (protect)", command=self.send_pid).grid(
@@ -386,6 +389,7 @@ class Console(tk.Tk):
             chart_box = ttk.Combobox(chart_controls, textvariable=self.plot_choice,
                                      state="readonly", values=CHARTS, width=26)
             chart_box.pack(side="left", padx=6)
+            self._block_mouse_wheel(chart_box)
             chart_box.bind("<<ComboboxSelected>>", lambda _event: self._draw_chart())
             ttk.Button(chart_controls, text="Clear history",
                        command=self.reset_history).pack(side="left", padx=5)
@@ -459,6 +463,17 @@ class Console(tk.Tk):
             ttk.Label(box, textvariable=variable, font=("Consolas", 10)).grid(
                 row=index, column=1, sticky="e", padx=6)
             ttk.Label(box, text=unit).grid(row=index, column=2, sticky="w")
+
+    @staticmethod
+    def _wheel_ignore(_event):
+        # 滚轮经过下拉框时不要改选中值：返回 "break" 阻止 TCombobox 的类绑定。
+        return "break"
+
+    def _block_mouse_wheel(self, widget) -> None:
+        """下拉框不响应滚轮，避免滚动页面时误改端口/环路/增益等参数。"""
+        widget.bind("<MouseWheel>", self._wheel_ignore)
+        widget.bind("<Button-4>", self._wheel_ignore)
+        widget.bind("<Button-5>", self._wheel_ignore)
 
     def _bind_keyboard(self) -> None:
         for key in ("w", "a", "s", "d"):

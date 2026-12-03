@@ -14,7 +14,7 @@ from protocol import (
 
 def sample_frame() -> bytes:
     frame = bytearray(TELEMETRY_LENGTH)
-    frame[:6] = bytes((0x5A, 0xA5, 1, 0x80, 7, 0x0F))
+    frame[:6] = bytes((0x5A, 0xA5, 2, 0x80, 7, 0x0F))
     struct.pack_into("<I", frame, 6, 12345)
     frame[10:12] = bytes((1, 1))
     struct.pack_into("<h", frame, 14, -9000)
@@ -28,7 +28,7 @@ def sample_frame() -> bytes:
 
 def sample_pose_frame() -> bytes:
     frame = bytearray(NAV_POSE_LENGTH)
-    frame[:6] = bytes((0x5A, 0xA5, 1, NAV_POSE_TYPE, 3,
+    frame[:6] = bytes((0x5A, 0xA5, 2, NAV_POSE_TYPE, 3,
                        POSE_VALID_DATA | POSE_VALID_NAVIGATION
                        | POSE_VALID_TRACKING))
     struct.pack_into("<8h", frame, 6, -1234, 567, 9000, 2345, -125,
@@ -42,7 +42,7 @@ def sample_pose_frame() -> bytes:
 # app_serial_encode_pose 打印出来的字节）。这样"C 端怎么填帧"和
 # "Python 怎么解帧"就不会各改各的而没人发现。
 VEHICLE_POSE_FRAME = bytes.fromhex(
-    "5aa5018203072efb37022823290983ffc2012efbb0ff03ac53")
+    "5aa5028203072efb37022823290983ffc2012efbb0ff03973d")
 
 
 class ProtocolTest(unittest.TestCase):
@@ -81,9 +81,20 @@ class ProtocolTest(unittest.TestCase):
         self.assertEqual(parser.feed(frame[19:] + frame)[0], decoded)
         self.assertEqual(parser.bad_frames, 1)
 
+    def test_telemetry_rate_scale(self):
+        # 0.1 deg/s/LSB：3277 → 327.7 dps，超过旧 0.01 deg/s 的 ±327.67 上限
+        frame = bytearray(sample_frame())
+        struct.pack_into("<4h", frame, 18, 3277, -3277, 1000, -1000)
+        struct.pack_into("<H", frame, 50, crc16(frame[:50]))
+        decoded = decode_telemetry(bytes(frame))
+        self.assertEqual(decoded.pitch_rate_dps, 327.7)
+        self.assertEqual(decoded.gyro_x_dps, -327.7)
+        self.assertEqual(decoded.gyro_y_dps, 100.0)
+        self.assertEqual(decoded.gyro_z_dps, -100.0)
+
     def test_reject_version_and_crc(self):
         frame = bytearray(sample_frame())
-        frame[2] = 2
+        frame[2] = 3
         with self.assertRaises(ValueError):
             decode_telemetry(frame)
         frame = bytearray(sample_frame())

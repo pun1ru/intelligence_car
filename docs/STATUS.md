@@ -4,6 +4,8 @@
 > 最后更新：2026-11-14
 
 > **要接手导航层开发，请先读 [`HANDOVER.md`](HANDOVER.md)**（交接报告：现状、思路、存在的问题、建议步骤、坑）。
+>
+> 路径规划工具使用方法见 [PATHPLANNING.md](PATHPLANNING.md)（摘要）和 [`../pathplanning/USER_GUIDE.md`](../pathplanning/USER_GUIDE.md)（详细）。
 
 ## 任务与约束
 
@@ -120,3 +122,26 @@ RT1064 核心板 + 主板；IMU660RC（SPI4）；双编码器（QTMR1，1024 线
 
 - C14 起立仍使用调车宽窗口 `±30°`，可从地板姿态进入平衡。
 - C13 和串口进入导航单独限制为平衡点 `±10°`，避免车辆尚未稳定就启动速度环。
+
+### 2026-12-03 宿舍紧凑转弯测试
+
+- `NAV_TEST_PATH_MODE=3`：1.2 m 直行 + R0.30 m 右转 180° + 0.7 m 制动，58 点，横向占位 0.60 m，适配约 0.98 m 宽的宿舍场地。
+- 1.2/1.2（run07/run08）、1.3/1.3（run09）、1.4/1.4（run01）全部跑通；1.4 趟转弯平均 1.51、峰值均速 1.82、横偏 0.128 m，横向跟踪已到极限，不再提速。
+- Keil 全量构建通过；尚未烧录和实车验证。
+
+### 2026-12-03 遥测协议 v2（角速度 0.1 deg/s）
+
+- 遥测帧 Pitch 角速度与 Gyro X/Y/Z 改为 0.1 deg/s/LSB（±3276.7 deg/s），急弯不再截顶；校准帧零偏仍 0.01 deg/s。
+- 协议版本 0x02，上位机 `protocol.py` 同步；旧固件/旧上位机不能混用。
+- Keil 构建与 `test_protocol` 7 项通过；run01 实车确认 gyro_y 峰值 392.0 dps，不再截顶。
+
+### 2026-12-03 每点限速表
+
+- `nav_path_snippet` 导出 `nav_path_speed_cm_s[]`（0.01 m/s，规划器速度剖面）；固件 `NAV_PATH_SPEED_TABLE_ENABLE=1` 时比赛模式直接读取，手写索引区间作为回退。
+- 当前比赛路径的表由旧手写分段逐点展开，行为不变；新路线需先把规划器 vehicle 参数按实车标定再导出。
+- 规划器 59 项测试通过；Keil 模式 0/3 构建均通过；未实车验证。
+
+### 2026-12-03 规划器车辆参数标定
+
+- `project.json` 与新增 `11.01.json` 的车辆参数：v_max 3.65、ay 4.7、a_acc 1.7、a_dec 1.6、wheel_speed 4.3、wheel_acc 5.0、omega 6.0、alpha 40、jerk 10、kappa 2.5。
+- 11.01 规划通过（time 9.056 s，最大曲率 2.442）；jerk 3 / alpha 20 / wheel_acc 3 会 `slp-not-converged`。当前固件比赛路径 inc 未替换，重规划指纹 `4376737e`。

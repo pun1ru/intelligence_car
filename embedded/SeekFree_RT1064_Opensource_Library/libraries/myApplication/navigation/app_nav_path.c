@@ -582,11 +582,14 @@ static const pure_pursuit_point_t nav_path_points[] =
 };
 #endif
 
-/* 测试模式 1：1.0/1.5 m 直线制动；测试模式 2：1.0 m 直行 + R0.4 m 右转 180° + 1.0 m 制动。 */
+/* 测试模式 1：1.0/1.5 m 直线制动；测试模式 2：1.0 m 直行 + R0.4 m 右转 180° + 1.0 m 制动；
+ * 测试模式 3：宿舍紧凑测试，1.2 m 直行 + R0.30 m 右转 180° + 0.7 m 制动。 */
 #if (NAV_TEST_PATH_MODE == 1U)
 #include "nav_path_points_straight_brake_3m.inc"
 #elif (NAV_TEST_PATH_MODE == 2U)
 #include "nav_path_points_turn_brake.inc"
+#elif (NAV_TEST_PATH_MODE == 3U)
+#include "nav_path_points_turn_compact.inc"
 #else
 #include "nav_path_points_11_01_runup093.inc"
 #endif
@@ -653,6 +656,43 @@ float app_nav_path_speed_limit(uint16_t index)
         speed_m_s = NAV_TEST_SPEED_MAX_MPS;
     }
     return (speed_m_s < 0.01f) ? 0.01f : speed_m_s;
+#elif (NAV_TEST_PATH_MODE == 3U)
+    float remaining_m;
+    float speed_m_s;
+
+    if (index <= NAV_TEST_COMPACT_TURN_START_INDEX)
+    {
+        return NAV_TEST_SPEED_MAX_MPS;
+    }
+    if (index <= NAV_TEST_COMPACT_BRAKE_START_INDEX)
+    {
+        return NAV_TEST_TURN_SPEED_MPS;
+    }
+    remaining_m = NAV_TEST_COMPACT_BRAKE_DISTANCE_M *
+                  (float)(NAV_TEST_COMPACT_PATH_LAST_INDEX - index) /
+                  (float)(NAV_TEST_COMPACT_PATH_LAST_INDEX -
+                          NAV_TEST_COMPACT_BRAKE_START_INDEX);
+    if (remaining_m <= 0.0f)
+    {
+        return 0.01f;
+    }
+    speed_m_s = sqrtf(2.0f * NAV_TEST_COMPACT_BRAKE_DECEL_M_S2 *
+                      remaining_m);
+    if (speed_m_s > NAV_TEST_SPEED_MAX_MPS)
+    {
+        speed_m_s = NAV_TEST_SPEED_MAX_MPS;
+    }
+    return (speed_m_s < 0.01f) ? 0.01f : speed_m_s;
+#else
+#if (NAV_PATH_SPEED_TABLE_ENABLE != 0U)
+    uint16_t last_index = (uint16_t)(sizeof(nav_path_speed_cm_s) /
+                                     sizeof(nav_path_speed_cm_s[0]) - 1U);
+
+    if (index > last_index)
+    {
+        index = last_index;
+    }
+    return (float)nav_path_speed_cm_s[index] * 0.01f;
 #else
     float blend;
     float phase;
@@ -698,6 +738,7 @@ float app_nav_path_speed_limit(uint16_t index)
         return 4.30f;
     }
     return 3.65f;
+#endif
 #endif
 }
 

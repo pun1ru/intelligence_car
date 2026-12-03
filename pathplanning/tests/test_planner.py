@@ -354,6 +354,24 @@ class ExportTests(unittest.TestCase):
                           for _, _, surface in pts],
                          [SURFACE_CODE[c] for c in surface_codes(self.plan)])
 
+    def test_nav_snippet_speed_table(self):
+        import re
+        text = nav_path_snippet(self.plan)
+        match = re.search(r"nav_path_speed_cm_s\[\]\s*=\s*\{(.*?)\}\;", text, re.S)
+        self.assertIsNotNone(match)
+        vals = [int(v) for v in re.findall(r"(\d+)U", match.group(1))]
+        self.assertEqual(len(vals), len(self.plan.resampled.x))
+        expect = np.clip(np.round(np.asarray(self.plan.speed.v) * 100.0),
+                         0, 65535).astype(int).tolist()
+        self.assertEqual(vals, expect)
+
+        scaled = nav_path_snippet(self.plan, speed_scale=2.0, speed_max_mps=0.5)
+        match = re.search(r"nav_path_speed_cm_s\[\]\s*=\s*\{(.*?)\}\;", scaled, re.S)
+        scaled_vals = [int(v) for v in re.findall(r"(\d+)U", match.group(1))]
+        expect_scaled = np.clip(np.round(np.asarray(self.plan.speed.v) * 2.0 * 100.0),
+                                0, 50).astype(int).tolist()
+        self.assertEqual(scaled_vals, expect_scaled)
+
     def test_export_files(self):
         with tempfile.TemporaryDirectory() as d:
             h, c = export_c(self.plan, d)

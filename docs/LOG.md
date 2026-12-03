@@ -1422,3 +1422,86 @@
 - 目的：不直接使用噪声较大的轮速微分，同时让加速和减速的倾角命令连续变化，不再出现一个周期从 -53.5° 跳到 -93.5°。
 - 验证：`control_state_test` 通过；Keil 全量构建 `0 Error(s), 0 Warning(s)`，`Code=115752 RO-data=12312 RW-data=220 ZI-data=79244`。
 - 未解决：尚未烧录和实车验证。若响应过慢可把 α 调到0.4；若仍抖可降到0.2。
+
+## 2026-12-03（宿舍紧凑转弯测试 R0.30）
+
+- 背景：宿舍可用场地约 4.2 m × 0.98 m。原 R0.4 测试横向占位约 1.0 m，已接近宽度极限，不适合继续提速。
+- 新增 `NAV_TEST_PATH_MODE=3`：1.2 m 直行 + R0.30 m 右转 180° + 0.7 m 制动，58 点、点距约 0.05 m，横向占位 0.60 m；转弯起点索引 24，制动起点 43，末点 57。
+- 测试速度 `NAV_TEST_SPEED_MAX_MPS=1.2`、`NAV_TEST_TURN_SPEED_MPS=1.2`；R0.30 下对应横向加速度约 4.8 m/s²，后续按 1.2→1.3→1.4 阶梯提速。
+- 验证：Keil 全量构建 `0 Error(s), 0 Warning(s)`，`Code=115768 RO-data=12204 RW-data=220 ZI-data=79244`。
+- 未解决：尚未烧录和实车验证；需确认小场地内实际横向占位、转向跟踪与墙/物间隙；高速直道仍只能到大场地验证。
+
+
+## 2026-12-03（宿舍紧凑测试提速到 1.3）
+
+- 依据：`NAV_TEST_PATH_MODE=3`（R0.30）在 1.2/1.2 下连续两趟通过（`run07`/`run08`）：转弯平均 1.38/1.28 m/s、峰值平均 1.54/1.60、yaw 峰值 5.67/6.11 rad/s、轮速差峰值 1.20/1.14 m/s、roll 峰值 3.27/3.45°，均完整掉头并停稳，无跌倒。
+- 变更：`NAV_TEST_SPEED_MAX_MPS`、`NAV_TEST_TURN_SPEED_MPS` 由 1.2 提高到 **1.3 m/s**；R0.30 下目标横向加速度约 5.6 m/s²，实际预计 7~9 m/s²。
+- 验证：Keil 全量构建 `0 Error(s), 0 Warning(s)`，`Code=115768 RO-data=12204 RW-data=220 ZI-data=79244`。
+- 未解决：尚未烧录和实车验证；重点观察轮速差是否超过 1.3 m/s、IMU/轮速 yaw 比值峰值是否低于 0.8、横偏是否超过 0.1 m 以及靠墙侧余量。
+
+
+## 2026-12-03（1.3 实车通过，宿舍测试提速到 1.4）
+
+- 实车：`run09`（1.3/1.3）完整通过：转弯平均 1.33 m/s、峰值均速 1.64、yaw 峰值 5.93 rad/s、轮速差峰值 1.36 m/s、IMU/轮速 yaw 峰值比 0.96、横偏最大 0.099 m、roll 1.92°，停稳 3.44 s。
+- 判断：轮速差已接近老车失败线 1.4，但 yaw 比 0.96 说明没有明显打滑；横偏 0.099 m 和结束航向误差约 7° 说明 R0.30 下转向开始接近极限。
+- 变更：`NAV_TEST_SPEED_MAX_MPS`、`NAV_TEST_TURN_SPEED_MPS` 由 1.3 提高到 **1.4 m/s**；R0.30 期望实际转弯 1.4~1.7 m/s，横向加速度约 6.5~9.6 m/s²。
+- 验证：Keil 全量构建 `0 Error(s), 0 Warning(s)`，`Code=115768 RO-data=12204 RW-data=220 ZI-data=79244`。
+- 未解决：尚未烧录和实车验证；重点观察轮速差是否超过 1.5、IMU/轮速 yaw 峰值比是否低于 0.8、横偏是否超过 0.12 m、内轮是否离地/roll 是否突增，出现异常立即回退 1.3。
+
+
+## 2026-12-03（遥测角速度改为 0.1 deg/s，协议升到 v2）
+
+- 问题：遥测帧的 Pitch 角速度和 Gyro X/Y/Z 原为 int16×0.01 deg/s，峰值上限 ±327.67 deg/s（约 ±5.72 rad/s）。宿舍紧凑转弯 run09/run10 的急弯 yaw 超过该值，各有 4 帧被截顶，日志曲线在峰值处失真，无法判断真实 yaw 和打滑。
+- 变更：这四个字段改用 0.1 deg/s/LSB（量程 ±3276.7 deg/s），新增 `SERIAL_TELEMETRY_RATE_UNITS_PER_DPS=10`；校准帧陀螺零偏仍保持 0.01 deg/s（`SERIAL_RATE_UNITS_PER_DPS`）。
+- 协议：`SERIAL_TELEMETRY_VERSION` 0x01→0x02，三种上行帧共用版本号；`protocol.py` VERSION=2、遥测解码 /10；位姿固定向量与样本帧同步更新；上位机窗口版本标记 `v17-gyro0.1`。旧版上位机/固件会因版本不匹配拒绝帧，必须成对升级。
+- 验证：`python -m unittest test_protocol` 7 项通过（新增 0.1 deg/s 分辨率与旧量程上限 327.7 dps 的断言）；Keil 全量构建 `0 Error(s), 0 Warning(s)`，`Code=115776 RO-data=12204 RW-data=220 ZI-data=79244`。
+- 未解决：尚未烧录和实车验证；需确认上位机曲线在急弯不再平顶、gyro 与轮速推算 yaw 峰值量级一致。
+
+
+## 2026-12-03（遥测 v2 实车确认；1.4 复测）
+
+- 协议 v2 确认：run01（1.4/1.4）中 Gyro Y 峰值 **392.0 deg/s**，超过旧 0.01 deg/s 编码的 327.67 上限，曲线不再截顶；同一时刻轮速推算 yaw 为 7.01 rad/s，与 IMU 6.84 rad/s 比值 0.975，说明之前看到的 0.73 是截顶假象，1.4 下没有明显打滑。
+- 运行结果：转弯平均 1.51 m/s、峰值均速 1.82；轮速差峰值 1.40 m/s；横偏最大 **0.128 m**；roll 2.38°；结束航向误差约 5.5°；停稳 3.50 s；5.94 s 手动 Protect（停稳后）。
+- 判断：1.4 下抓地不是瓶颈（yaw 匹配），**限制是转向/跟踪**（横偏 0.128 m、航向误差 5.5°）。R0.30 的宿舍速度阶梯到此为止，不再上 1.5；比赛 U 弯只需约 5~6 m/s²，已覆盖。
+- 验证：上位机窗口版本 `v17-gyro0.1`，`test_protocol` 7 项通过；Keil 全量构建 `0 Error(s), 0 Warning(s)`。
+- 未解决：无新增。
+
+
+## 2026-12-03（每点限速表：规划器速度 → 固件）
+
+- 新增：`nav_path_snippet` 在点表后导出 `nav_path_speed_cm_s[]`（0.01 m/s），来源为规划器速度剖面；支持 `speed_scale / speed_min_mps / speed_max_mps`，`export_nav_snippet` 透传。
+- 固件：新增 `NAV_PATH_SPEED_TABLE_ENABLE=1`；比赛模式（`NAV_TEST_PATH_MODE=0`）的 `app_nav_path_speed_limit()` 直接读该表，旧手写索引区间作为 `=0` 时的回退；测试模式不变。
+- 当前比赛路径 `nav_path_points_11_01_runup093.inc` 的表由旧手写分段逐点展开（435 点，逐点一致），先跑通读取链路；新路线由规划器导出。
+- 前提：规划器 `vehicle` 的 v_max/ay_max/a_acc/a_dec 必须按实车标定；11.01 工程当前 v_max=0.6，直接导出会偏慢，所以当前表用手写值引导。
+- 验证：`pathplanning` 全量 59 项测试通过（新增每点限速长度/数值/缩放测试）；Keil 模式 0 构建 `0 Error(s), 0 Warning(s)`（Code=115720 RO-data=17600），模式 3 构建 `0 Error(s), 0 Warning(s)`（Code=115776 RO-data=12204）。
+- 未解决：未实车验证；新路线需先标定规划器 vehicle 参数再导表验证。
+
+
+## 2026-12-03（上位机：滚轮不再误改下拉框参数）
+
+- 问题：在 Windows 上，鼠标滚轮经过 `ttk.Combobox` 会改变选中值；上位机的端口、PID 环路/增益、图表选择都可能被误改。
+- 变更：新增 `_block_mouse_wheel()`，对端口、PID 控制器、PID 增益、图表选择四个下拉框绑定 `<MouseWheel>` 并返回 `"break"`，阻止 TCombobox 的类绑定；滚轮不再修改任何下拉框的值。
+- 验证：Tk 小实验确认——无保护时滚轮会把只读下拉框从索引 0 改到 1，加保护后保持 0；`python -m py_compile main.py` 通过。窗口版本标记升到 `v18-wheelguard`。
+- 未解决：未在完整界面上人工逐项滚一遍（启动后需要重启上位机加载新版本）。
+
+
+## 2026-12-03（路径规划工具：滚轮不再误改参数）
+
+- 问题：PySide6 的 `QDoubleSpinBox` / `QComboBox` 在滚轮经过时会改数值/选项，参数面板和锥桶表里的参数容易被误改。
+- 变更：新增 `ui/wheel_guard.py` 的 `WheelGuard` 应用级事件过滤器；滚轮经过数值/下拉控件时不再改值，而是把滚轮转发给最近的可滚动容器（参数面板的 `QScrollArea`、锥桶表的 `QTableWidget`）。画布滚轮缩放不受影响。`ui/main_window.py` 的 `main()` 启动时安装。
+- 验证：离屏 Qt 实验：滚轮经过 spinbox 值保持 5.0、combo 保持索引 0，同时面板滚动条 0→60→120；`tests/test_ui.py` 新增用例通过，规划器全量 **60 项测试通过**。
+- 未解决：未在真实界面上人工滚一遍（启动 GUI 后滚参数面板和锥桶表确认）。
+
+
+## 2026-12-03（规划器车辆能力参数按实车标定并保存）
+
+- 变更：`pathplanning/project.json` 与新增 `pathplanning/11.01.json`（从 11.01 trajectory 提取的当前五桶工程）的车辆参数统一为：v_max 3.65、ay 4.7、a_acc 1.7、a_dec 1.6、wheel_speed 4.3、wheel_acc 5.0、omega 6.0、alpha 40、jerk 10、kappa 2.5。
+- 依据：实车 R0.30 测试 yaw 峰值 6.84 rad/s、yaw 加速度约 29 rad/s²、轮速变化约 4.5 m/s²。jerk 3 / alpha 20 / wheel_acc 3 时规划器 `slp-not-converged`（jerk 违反约 81），改为 10 / 40 / 5 后 11.01 与 demo 均通过。
+- 验证：11.01 规划 `pass=True`、`time=9.056 s`、路径 20.013 m、最大曲率 2.442；demo `pass=True`（path=maxiter-feasible）、`time=4.67 s`。规划器全量 60 项测试通过（待跑复测）。
+- 未解决：v_max 3.65 未包含最后 5 m 冲 4.3；待高速直道验证后再决定是否提高。重规划 11.01 的路径指纹为 `4376737e`（与原始 `0b15097a` 不同，因动态限值变化影响了路径优化），当前固件的比赛路径 inc 未替换。
+
+
+## 2026-12-03（文档：新增路径规划工具使用摘要）
+
+- 新增 `docs/PATHPLANNING.md`：启动、赛道输入、车辆能力参数、规划验证、导出（含 `nav_path_speed_cm_s[]` 每点限速表）、固件接入和滚轮防误触的摘要；详细操作仍以 `pathplanning/USER_GUIDE.md` 为准。
+- `docs/STATUS.md` 顶部增加指向该摘要和 USER_GUIDE 的入口。

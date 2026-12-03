@@ -143,9 +143,16 @@ def export_c(plan: Plan, directory: str | Path, name: str = "trajectory",
     return h_path, c_path
 
 
-def nav_path_snippet(plan: Plan) -> str:
+def nav_path_snippet(plan: Plan, speed_scale: float = 1.0,
+                     speed_min_mps: float = 0.0,
+                     speed_max_mps: float | None = None) -> str:
     """与固件 app_nav_path.c 的 nav_path_points[] 同格式；上位机的解析器可直接识别。
-    只导出到过线点之后的尾段（尾段让车越过发车线，与现有测试路径一致）。"""
+    只导出到过线点之后的尾段（尾段让车越过发车线，与现有测试路径一致）。
+
+    同时在点表后导出每点速度上限 nav_path_speed_cm_s[]（0.01 m/s），来源是
+    规划器的速度剖面；固件 NAV_PATH_SPEED_TABLE_ENABLE=1 时直接读取该表。
+    规划器 vehicle 参数（v_max / ay_max / a_acc / a_dec）必须与实车能力一致，
+    否则导出的限速会偏保守或偏乐观。"""
     rows = table(plan)
     codes = [SURFACE_CODE[c] for c in surface_codes(plan)]
     lines = ["static const pure_pursuit_point_t nav_path_points[] =", "{"]
@@ -153,13 +160,31 @@ def nav_path_snippet(plan: Plan) -> str:
         comma = "," if i + 1 < len(rows) else ""
         lines.append("    {%.3ff, %.3ff, %dU}%s" %
                      (row[0], row[1], codes[i], comma))
+    lines += ["};", "",
+              "/* 每点速度上限，0.01 m/s；与上面的路径点一一对应。"
+              "由规划器速度剖面导出，可用 speed_scale/min/max 调整。 */",
+              "static const uint16_t nav_path_speed_cm_s[] =", "{"]
+    limits = np.asarray(plan.speed.v, dtype=float) * float(speed_scale)
+    limits = np.maximum(limits, float(speed_min_mps))
+    if speed_max_mps is not None:
+        limits = np.minimum(limits, float(speed_max_mps))
+    cm = np.clip(np.round(limits * 100.0), 0.0, 65535.0).astype(int)
+    for i in range(0, len(cm), 16):
+        lines.append("    " + ", ".join("%dU" % v for v in cm[i:i + 16]) + ",")
     lines.append("};")
     return "\n".join(lines) + "\n"
 
 
-def export_nav_snippet(plan: Plan, path: str | Path, force: bool = False) -> None:
+def export_nav_snippet(plan: Plan, path: str | Path, force: bool = False,
+                       speed_scale: float = 1.0,
+                       speed_min_mps: float = 0.0,
+                       speed_max_mps: float | None = None) -> None:
     _check_exportable(plan, force)
-    Path(path).write_text(nav_path_snippet(plan), encoding="utf-8", newline="\n")
+    Path(path).write_text(
+        nav_path_snippet(plan, speed_scale=speed_scale,
+                         speed_min_mps=speed_min_mps,
+                         speed_max_mps=speed_max_mps),
+        encoding="utf-8", newline="\n")
 
 
 def parse_c_array(text: str) -> np.ndarray:

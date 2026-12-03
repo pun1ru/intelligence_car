@@ -16,14 +16,16 @@
 #define RECEIVE_TASK_PERIOD_MS 1U
 
 /* 0 = 比赛路径，1 = 1.5 m 直行 + 1.5 m 制动，
- * 2 = 1.0 m 直行 + R0.4 m 右转 180° + 1.0 m 制动。 */
-#define NAV_TEST_PATH_MODE 2U
+ * 2 = 1.0 m 直行 + R0.4 m 右转 180° + 1.0 m 制动，
+ * 3 = 宿舍紧凑测试：1.2 m 直行 + R0.30 m 右转 180° + 0.7 m 制动，
+ *     横向占位 0.60 m，适配宽约 0.98 m 的小场地。 */
+#define NAV_TEST_PATH_MODE 3U
 #define NAV_TEST_LEAD_STRAIGHT_M 1.0f
 #define NAV_TEST_TURN_RADIUS_M 0.4f
 #define NAV_TEST_TURN_ANGLE_DEG 180.0f
 #define NAV_TEST_BRAKE_DISTANCE_M 1.0f
-#define NAV_TEST_SPEED_MAX_MPS 1.2f
-#define NAV_TEST_TURN_SPEED_MPS 1.2f
+#define NAV_TEST_SPEED_MAX_MPS 1.4f
+#define NAV_TEST_TURN_SPEED_MPS 1.4f
 #define NAV_TEST_CURVE_SLOW_RADIUS_M 0.01f
 #define NAV_TEST_STRAIGHT_POINT_SPACING_M 0.05f
 #define NAV_TEST_STRAIGHT_BRAKE_START_INDEX 30U
@@ -31,9 +33,23 @@
 #define NAV_TEST_TURN_START_INDEX 20U
 #define NAV_TEST_BRAKE_START_INDEX 46U
 #define NAV_TEST_PATH_LAST_INDEX 66U
+#define NAV_TEST_COMPACT_LEAD_STRAIGHT_M 1.2f
+#define NAV_TEST_COMPACT_TURN_RADIUS_M 0.30f
+#define NAV_TEST_COMPACT_BRAKE_DISTANCE_M 0.7f
+#define NAV_TEST_COMPACT_TURN_START_INDEX 24U
+#define NAV_TEST_COMPACT_BRAKE_START_INDEX 43U
+#define NAV_TEST_COMPACT_PATH_LAST_INDEX 57U
 #define NAV_TEST_BRAKE_DECEL_M_S2 \
     ((NAV_TEST_TURN_SPEED_MPS * NAV_TEST_TURN_SPEED_MPS) / \
      (2.0f * NAV_TEST_BRAKE_DISTANCE_M))
+#define NAV_TEST_COMPACT_BRAKE_DECEL_M_S2 \
+    ((NAV_TEST_TURN_SPEED_MPS * NAV_TEST_TURN_SPEED_MPS) / \
+     (2.0f * NAV_TEST_COMPACT_BRAKE_DISTANCE_M))
+/* 比赛路径每点限速表：1 = 读取路径 inc 里的 nav_path_speed_cm_s[]
+ * （由 pathplanning 的 nav_path_snippet 按规划器速度剖面导出）；
+ * 0 = 回退到手写索引区间。测试模式不受影响。 */
+#define NAV_PATH_SPEED_TABLE_ENABLE 1U
+
 /* 发送时隙：发送任务每 SEND_TASK_PERIOD_MS 醒一次，一个时隙只发一帧。
  * 三种帧各自错开到不同时隙（见 send_task.c）。这样做的原因是实测无线模块
  * 吞吐有限（约 700 B/s）：三帧连发共 94 字节会被丢弃或截断，错开发送后才有余量。
@@ -393,7 +409,7 @@
 #define SERIAL_STEERING_FEEDFORWARD_MAX_PWM_PER_DEG 1000.0f
 #define SERIAL_TELEMETRY_SYNC_0      0x5AU
 #define SERIAL_TELEMETRY_SYNC_1      0xA5U
-#define SERIAL_TELEMETRY_VERSION     0x01U
+#define SERIAL_TELEMETRY_VERSION     0x02U
 #define SERIAL_TELEMETRY_TYPE        0x80U
 #define SERIAL_TELEMETRY_LENGTH      52U
 #define SERIAL_CALIBRATION_TYPE      0x81U
@@ -425,6 +441,10 @@
 #define SERIAL_VALID_LIFT            0x20U
 #define SERIAL_ANGLE_UNITS_PER_DEG   100.0f
 #define SERIAL_RATE_UNITS_PER_DPS    100.0f
+/* 遥测帧的 Pitch 角速度和 Gyro X/Y/Z 单独用 0.1 deg/s/LSB：
+ * int16 量程 ±3276.7 deg/s，急弯 yaw 峰值不再被 ±327.67 deg/s 截顶；
+ * 校准帧的陀螺零偏仍用 0.01 deg/s（SERIAL_RATE_UNITS_PER_DPS）。 */
+#define SERIAL_TELEMETRY_RATE_UNITS_PER_DPS 10.0f
 #define SERIAL_ACCEL_UNITS_PER_G     1000.0f
 #define SERIAL_SPEED_UNITS_PER_MPS   1000.0f
 #define SERIAL_PWM_LIMIT             10000

@@ -346,7 +346,11 @@ def main() -> None:
     import sys
     app = QApplication(sys.argv)
     from viz.plots import _setup_font
+    from ui.wheel_guard import WheelGuard
     _setup_font()
+    # 滚轮经过数值/下拉控件时不改参数，改为滚动所在面板；画布缩放不受影响。
+    wheel_guard = WheelGuard(app)
+    app.installEventFilter(wheel_guard)
     window = MainWindow()
     window.show()
     sys.exit(app.exec())
