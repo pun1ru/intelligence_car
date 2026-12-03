@@ -1,0 +1,106 @@
+{
+  "vehicle": {
+    "wheel_track_m": 0.2,
+    "body_radius_m": null,
+    "v_max_m_s": 0.6,
+    "v_start_m_s": 0.0,
+    "ay_max_m_s2": 0.72,
+    "a_acc_m_s2": 0.6,
+    "a_dec_m_s2": 0.36,
+    "jerk_max_m_s3": 3.0,
+    "wheel_speed_max_m_s": 1.0,
+    "wheel_acc_max_m_s2": 1.5,
+    "omega_max_rad_s": 3.0,
+    "alpha_max_rad_s2": 15.0,
+    "kappa_max_1_m": 2.5
+  },
+  "planner": {
+    "safety_margin_m": 0.05,
+    "ds_m": 0.05,
+    "tail_m": null,
+    "w_k": 0.02,
+    "w_kp": 0.002,
+    "n_ctrl": null,
+    "dense_samples": 400,
+    "max_outer_iters": 4,
+    "slsqp_maxiter": 150,
+    "slp_max_iters": 40
+  },
+  "track": {
+    "cones": [
+      {
+        "x": 1.2,
+        "y": 0.0,
+        "radius_m": 0.1,
+        "side": "L"
+      },
+      {
+        "x": 2.2,
+        "y": 0.0,
+        "radius_m": 0.1,
+        "side": "R"
+      },
+      {
+        "x": 3.2,
+        "y": 0.0,
+        "radius_m": 0.1,
+        "side": "L"
+      }
+    ],
+    "start_line_x_m": 0.3,
+    "finish_y_m": null,
+    "return_gap_m": 0.3,
+    "guide": [
+      [
+        1.2,
+        -0.31
+      ],
+      [
+        1.7,
+        0.0
+      ],
+      [
+        2.2,
+        0.31
+      ],
+      [
+        2.7,
+        0.0
+      ],
+      [
+        3.2,
+        -0.31
+      ],
+      [
+        3.43,
+        -0.248
+      ],
+      [
+        3.632,
+        -0.007
+      ],
+      [
+        3.632,
+        0.307
+      ],
+      [
+        3.241670711344287,
+        0.6339045878078691
+      ],
+      [
+        2.387,
+        0.61
+      ],
+      [
+        1.343,
+        0.61
+      ],
+      [
+        0.3,
+        0.61
+      ]
+    ],
+    "zones": []
+  },
+  "surface": "floor"
+}

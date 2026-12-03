@@ -13,6 +13,7 @@ typedef struct
     control_pid_t steering;
     float base_pitch_deg;
     float target_tilt_deg;
+    float filtered_speed_tilt_deg;
     float wheel_feedforward_gain;
     float steering_feedforward_gain;
     float filtered_target_yaw_deg;

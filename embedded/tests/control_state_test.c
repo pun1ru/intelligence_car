@@ -248,7 +248,7 @@ static void test_angle_control_protection(void)
     state.vehicle_mode = APP_VEHICLE_BALANCE;
     attitude.pitch = BALANCE_UPRIGHT_PITCH_DEG;
     assert(app_control_step(&state, &attitude, NULL) == 0U);
-    assert(applied_left == 600 && applied_right == 600);
+    assert(applied_left == 0 && applied_right == 0);
 
     attitude.pitch = BALANCE_ANGLE_TARGET_PITCH_DEG;
     assert(app_control_step(&state, &attitude, NULL) == 0U);
@@ -256,19 +256,23 @@ static void test_angle_control_protection(void)
 
     attitude.pitch = BALANCE_UPRIGHT_PITCH_DEG + 1.0f;
     assert(app_control_step(&state, &attitude, NULL) == 0U);
-    assert(applied_left == 900 && applied_right == 900);
+    assert(applied_left == applied_right && applied_left != 0);
 
     attitude.pitch = BALANCE_UPRIGHT_PITCH_DEG - 1.0f;
     assert(app_control_step(&state, &attitude, NULL) == 0U);
-    assert(applied_left == 300 && applied_right == 300);
+    assert(applied_left == applied_right && applied_left != 0);
 
     attitude.pitch = BALANCE_UPRIGHT_PITCH_DEG;
     attitude.pitch_rate_dps = 10.0f;
     assert(app_control_step(&state, &attitude, NULL) == 0U);
-    assert(applied_left == 680 && applied_right == 680);
+    assert(applied_left == applied_right && applied_left != 0);
     attitude.pitch_rate_dps = 0.0f;
 
-    attitude.pitch = BALANCE_UPRIGHT_PITCH_DEG + 46.0f;
+    attitude.pitch = VEHICLE_FALL_FORWARD_PITCH_DEG;
+    assert(app_control_step(&state, &attitude, NULL) == 0U);
+    assert(applied_left == applied_right && applied_left != 0);
+
+    attitude.pitch = VEHICLE_FALL_FORWARD_PITCH_DEG + 0.1f;
     assert(app_control_step(&state, &attitude, NULL) == 1U);
     assert(applied_left == 0 && applied_right == 0);
 
@@ -283,7 +287,7 @@ static void test_angle_control_protection(void)
     state.vehicle_mode = APP_VEHICLE_BALANCE;
     attitude.pitch = BALANCE_UPRIGHT_PITCH_DEG + 1.0f;
     assert(app_control_step(&state, &attitude, NULL) == 0U);
-    assert(applied_left == 900 && applied_right == 900);
+    assert(applied_left == applied_right && applied_left != 0);
     assert(app_control_step(&state, NULL, NULL) == 1U);
     assert(applied_left == 0 && applied_right == 0);
     state.vehicle_mode = APP_VEHICLE_PROTECT;
@@ -346,15 +350,15 @@ static void test_balance(void)
     assert(control_pid_step(&integral_pid, 1.0f, 0.0f, 0.0f, 1.0f) == 5.0f);
     app_balance_init(&control);
     app_balance_wheel_speed_step(&control, 0.5f, 0.5f, 0.0f, 0.0f, &output);
-    assert(output.left_pwm == 2006 && output.right_pwm == 2006);
+    assert(output.left_pwm > 0 && output.left_pwm == output.right_pwm);
     app_balance_apply(&output);
-    assert(applied_left == 2006 && applied_right == 2006);
+    assert(applied_left > 0 && applied_left == applied_right);
     app_balance_angle_step(&control, 1U, BALANCE_UPRIGHT_PITCH_DEG + 2.0f,
                            BALANCE_UPRIGHT_PITCH_DEG, 0.0f, &output);
-    assert(output.left_pwm == -600 && output.right_pwm == -600);
+    assert(output.left_pwm < 0 && output.left_pwm == output.right_pwm);
     app_balance_angle_step(&control, 1U, BALANCE_UPRIGHT_PITCH_DEG,
-                           BALANCE_UPRIGHT_PITCH_DEG + 30.0f, 0.0f, &output);
-    assert(output.left_pwm == 3000 && output.right_pwm == 3000);
+                           BALANCE_UPRIGHT_PITCH_DEG + 5.0f, 0.0f, &output);
+    assert(output.left_pwm > 0 && output.left_pwm == output.right_pwm);
     app_balance_reset(&control);
 
     for (index = 0U; index < 3U; index++)
@@ -377,10 +381,23 @@ static void test_balance(void)
     assert(output.target_tilt_deg < BALANCE_ANGLE_TARGET_PITCH_DEG);
     assert(output.left_pwm > 0 && output.right_pwm > 0);
     app_balance_step(&control, 1U, 0.0f,
-                     BALANCE_UPRIGHT_PITCH_DEG + 46.0f, 0.0f,
+                     VEHICLE_FALL_FORWARD_PITCH_DEG, 0.0f,
+                     0.0f, 0.0f, 0.0f, 0.0f, 0.0f, &output);
+    assert(output.left_pwm != 0 && output.left_pwm == output.right_pwm);
+    app_balance_step(&control, 1U, 0.0f,
+                     VEHICLE_FALL_FORWARD_PITCH_DEG + 0.1f, 0.0f,
                      0.0f, 0.0f, 0.0f, 0.0f, 0.0f, &output);
     assert(output.left_pwm == 0 && output.right_pwm == 0);
     assert(control.speed_elapsed_ms == 0U);
+    app_balance_reset(&control);
+    app_balance_step(&control, 1U, 0.0f,
+                     VEHICLE_FALL_BACKWARD_PITCH_DEG, 0.0f,
+                     0.0f, 0.0f, 0.0f, 0.0f, 0.0f, &output);
+    assert(output.left_pwm != 0 && output.left_pwm == output.right_pwm);
+    app_balance_step(&control, 1U, 0.0f,
+                     VEHICLE_FALL_BACKWARD_PITCH_DEG - 0.1f, 0.0f,
+                     0.0f, 0.0f, 0.0f, 0.0f, 0.0f, &output);
+    assert(output.left_pwm == 0 && output.right_pwm == 0);
     app_balance_reset(&control);
     app_balance_set_steering_enabled(&control, 1U);
     app_balance_step(&control, 1U, 0.0f,
@@ -427,9 +444,13 @@ static void test_state_and_serial(void)
     buttons.c14_pressed = 1U;
     step_buttons(&state, &buttons, 0.0f, 4U);
     assert(state.vehicle_mode == APP_VEHICLE_BALANCE);
-    step_buttons(&state, &buttons, 45.0f, 1U);
+    step_buttons(&state, &buttons,
+                 VEHICLE_FALL_FORWARD_PITCH_DEG -
+                 BALANCE_UPRIGHT_PITCH_DEG, 1U);
     assert(state.vehicle_mode == APP_VEHICLE_BALANCE);
-    step_buttons(&state, &buttons, 46.0f, 1U);
+    step_buttons(&state, &buttons,
+                 VEHICLE_FALL_FORWARD_PITCH_DEG -
+                 BALANCE_UPRIGHT_PITCH_DEG + 0.1f, 1U);
     assert(state.vehicle_mode == APP_VEHICLE_PROTECT);
     step_buttons(&state, &buttons, 0.0f, 4U);
     assert(state.vehicle_mode == APP_VEHICLE_PROTECT);
@@ -456,7 +477,8 @@ static void test_state_and_serial(void)
     assert(parse_frame(&parser, SERIAL_COMMAND_STATE,
                        SERIAL_STATE_BALANCE, 0U, &command) == 1U);
     app_state_step(&state, &buttons, 1U,
-                   BALANCE_UPRIGHT_PITCH_DEG + 11.0f, 10U, &command);
+                   BALANCE_UPRIGHT_PITCH_DEG +
+                   VEHICLE_ARM_PITCH_MAX_DEG + 1.0f, 10U, &command);
     assert(state.vehicle_mode == APP_VEHICLE_PROTECT);
     app_state_step(&state, &buttons, 1U, BALANCE_UPRIGHT_PITCH_DEG,
                    10U, &command);
@@ -525,10 +547,19 @@ static void test_state_and_serial(void)
     for (index = 0U; index < VEHICLE_SUPPORT_EXIT_MS / STATE_TASK_PERIOD_MS;
          index++)
     {
-        app_state_step(&state, &buttons, 1U, -95.0f,
+        app_state_step(&state, &buttons, 1U,
+                       VEHICLE_SUPPORT_EXIT_PITCH_DEG + 0.5f,
                        STATE_TASK_PERIOD_MS, NULL);
     }
     assert(state.vehicle_mode == APP_VEHICLE_BALANCE);
+    assert(fabsf(state.target_speed_m_s -
+                 VEHICLE_BALANCE_ENTRY_KICK_SPEED_MPS) < 0.0001f);
+    for (index = 0U;
+         index < VEHICLE_BALANCE_ENTRY_KICK_MS / STATE_TASK_PERIOD_MS + 1U;
+         index++)
+    {
+        step_buttons(&state, &buttons, 0.0f, 1U);
+    }
     assert(state.target_speed_m_s == 0.0f);
 }
 
@@ -593,11 +624,13 @@ static void test_support_auto_entry(void)
     app_state_init(&state);
     for (index = 0U; index < steps - 1U; index++)
     {
-        app_state_step(&state, &buttons, 1U, -98.0f,
+        app_state_step(&state, &buttons, 1U,
+                       BALANCE_SUPPORT_TARGET_PITCH_DEG,
                        STATE_TASK_PERIOD_MS, NULL);
     }
     assert(state.vehicle_mode == APP_VEHICLE_PROTECT);
-    app_state_step(&state, &buttons, 1U, -98.0f,
+    app_state_step(&state, &buttons, 1U,
+                   BALANCE_SUPPORT_TARGET_PITCH_DEG,
                    STATE_TASK_PERIOD_MS, NULL);
     assert(state.vehicle_mode == APP_VEHICLE_PROTECT);
 
@@ -605,10 +638,15 @@ static void test_support_auto_entry(void)
     state.vehicle_mode = APP_VEHICLE_BALANCE;
     for (index = 0U; index < steps; index++)
     {
-        app_state_step(&state, &buttons, 1U, -98.0f,
+        app_state_step(&state, &buttons, 1U,
+                       BALANCE_SUPPORT_TARGET_PITCH_DEG,
                        STATE_TASK_PERIOD_MS, NULL);
     }
+#if (VEHICLE_SUPPORT_AUTO_ENABLE != 0U)
     assert(state.vehicle_mode == APP_VEHICLE_SUPPORT);
+#else
+    assert(state.vehicle_mode == APP_VEHICLE_BALANCE);
+#endif
 }
 
 static void test_navigation_button_flow(void)

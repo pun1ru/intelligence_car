@@ -27,4 +27,10 @@ const pure_pursuit_point_t *app_nav_path_points(void);
  * 用于只对已知易打滑的短区间降速，避免改变全局弯速。 */
 float app_nav_path_speed_limit(uint16_t index);
 
+/* 返回当前路径索引的目标速度加速度上限（m/s²）。 */
+float app_nav_path_accel_limit(uint16_t index);
+
+/* 返回当前路径索引的预览距离（m）。 */
+float app_nav_path_preview_m(uint16_t index);
+
 #endif

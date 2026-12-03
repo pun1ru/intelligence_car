@@ -100,6 +100,7 @@ void app_balance_set_pitch_target(app_balance_t *control, float target_pitch_deg
         {
             control->base_pitch_deg = target_pitch_deg;
             control->target_tilt_deg = target_pitch_deg;
+            control->filtered_speed_tilt_deg = target_pitch_deg;
             control->speed_elapsed_ms = 0U;
             control_pid_reset(&control->speed);
         }
@@ -171,6 +172,7 @@ void app_balance_init(app_balance_t *control)
                                       CONTROL_PID_D_FILTER_ALPHA);
     control->base_pitch_deg = BALANCE_ANGLE_TARGET_PITCH_DEG;
     control->target_tilt_deg = control->base_pitch_deg;
+    control->filtered_speed_tilt_deg = control->base_pitch_deg;
     control->wheel_feedforward_gain = WHEEL_SPEED_FEEDFORWARD_PWM_PER_MPS;
     control->steering_feedforward_gain =
         BALANCE_STEERING_FEEDFORWARD_PWM_PER_DEG;
@@ -243,8 +245,8 @@ void app_balance_angle_step(app_balance_t *control, uint8_t enabled,
     output->target_tilt_deg = BALANCE_UPRIGHT_PITCH_DEG;
     if ((enabled == 0U) || !isfinite(target_pitch_deg) ||
         !isfinite(pitch_deg) || !isfinite(pitch_rate_dps) ||
-        (fabsf(pitch_deg - BALANCE_UPRIGHT_PITCH_DEG) >
-         VEHICLE_FALL_PITCH_MAX_DEG))
+        (pitch_deg > VEHICLE_FALL_FORWARD_PITCH_DEG) ||
+        (pitch_deg < VEHICLE_FALL_BACKWARD_PITCH_DEG))
     {
         app_balance_reset(control);
         return;
@@ -287,8 +289,8 @@ void app_balance_step(app_balance_t *control, uint8_t enabled,
         !isfinite(left_speed_m_s) || !isfinite(right_speed_m_s) ||
         !isfinite(target_yaw_deg) || !isfinite(yaw_deg) ||
         !isfinite(yaw_rate_dps) ||
-        (fabsf(pitch_deg - BALANCE_UPRIGHT_PITCH_DEG) >
-         VEHICLE_FALL_PITCH_MAX_DEG))
+        (pitch_deg > VEHICLE_FALL_FORWARD_PITCH_DEG) ||
+        (pitch_deg < VEHICLE_FALL_BACKWARD_PITCH_DEG))
     {
         app_balance_reset(control);
         return;
@@ -307,7 +309,7 @@ void app_balance_step(app_balance_t *control, uint8_t enabled,
         speed_rate_m_s2 = (average_speed - control->last_average_speed_m_s) /
                           speed_dt_s;
         control->last_average_speed_m_s = average_speed;
-        control->target_tilt_deg = control->base_pitch_deg +
+        control->filtered_speed_tilt_deg = control->base_pitch_deg +
             BALANCE_SPEED_TO_TILT_SIGN * control_pid_step_limits(
                 &control->speed,
                 clamp(target_speed_m_s, BALANCE_SPEED_TARGET_MAX_MPS),
@@ -315,6 +317,8 @@ void app_balance_step(app_balance_t *control, uint8_t enabled,
                 speed_dt_s,
                 BALANCE_TARGET_TILT_FORWARD_MAX_DEG,
                 BALANCE_TARGET_TILT_BACKWARD_MAX_DEG);
+        control->target_tilt_deg += BALANCE_SPEED_TILT_FILTER_ALPHA *
+            (control->filtered_speed_tilt_deg - control->target_tilt_deg);
         control->speed_elapsed_ms = 0U;
     }
 

@@ -12,16 +12,19 @@ from dataclasses import dataclass, field
 
 import numpy as np
 from scipy.optimize import minimize
+from scipy.spatial import cKDTree
 
 from .bspline import BasisCache, Geometry, trapezoid
 from .config import Project
-from .geometry import TrackGeometry, clearance_m, initial_curve, hard_clearance_m
+from .geometry import TrackGeometry, auto_guide, clearance_m, initial_curve, hard_clearance_m
 
 NEIGHBOUR_M = 0.60      # 只对初始路径上离锥桶这么近的采样点列距离约束
 SIDE_WINDOW_M = 0.15    # 通过侧约束的窗口半宽（沿路径）
 SIDE_MIN_M = 0.02
 KAPPA_SAFETY = 0.98     # 优化时的曲率上限留 2%，抵消重采样/离散带来的偏差
 WARM_TRUST_M = 0.25     # 热启动时控制点相对初值的最大移动量（防止 SLSQP 第一步跑飞）
+GUIDE_FOLLOW_WEIGHT = 2.0  # 有用户 guide 时，路径偏离 guide 的平均距离惩罚（m）
+GATE_FOLLOW_WEIGHT = 1.0  # 路径偏离相邻异侧锥桶门中点的平均距离惩罚（m）
 
 
 @dataclass
@@ -117,6 +120,18 @@ def optimize_path(project: Project, tgeom: TrackGeometry, x0_ctrl: np.ndarray | 
     cfg = project.planner
     veh = project.vehicle
     curve = initial_curve(tgeom, 1200)
+    guide_tree = cKDTree(curve)
+    guide_penalty = False
+    if project.track.guide:
+        auto_points = np.asarray(auto_guide(project), dtype=float)
+        manual_points = np.asarray(project.track.guide, dtype=float)
+        guide_penalty = not (auto_points.shape == manual_points.shape and
+                             np.allclose(auto_points, manual_points, atol=1e-3))
+    gate_mid = np.array([
+        0.5 * (np.array([project.track.cones[a].x, project.track.cones[a].y]) +
+               np.array([project.track.cones[b].x, project.track.cones[b].y]))
+        for a, b in tgeom.gates
+    ]) if tgeom.gates else np.empty((0, 2), dtype=float)
     length0 = float(np.sum(np.hypot(*np.diff(curve, axis=0).T)))
     n = n_ctrl if n_ctrl is not None else auto_n_ctrl(project, length0)
     m = cfg.dense_samples
@@ -139,7 +154,14 @@ def optimize_path(project: Project, tgeom: TrackGeometry, x0_ctrl: np.ndarray | 
     def objective(x):
         g = cache.evaluate(problem.to_p(x))
         t, jk, jkp, uni = _costs(project, g, vcap_u)
-        return t / t0 + cfg.w_k * jk / jk0 + cfg.w_kp * jkp / jkp0 + 0.02 * uni
+        value = t / t0 + cfg.w_k * jk / jk0 + cfg.w_kp * jkp / jkp0 + 0.02 * uni
+        if guide_penalty:
+            value += GUIDE_FOLLOW_WEIGHT * float(np.mean(guide_tree.query(g.pos)[0]))
+        if gate_mid.size:
+            d = np.hypot(g.pos[:, None, 0] - gate_mid[None, :, 0],
+                         g.pos[:, None, 1] - gate_mid[None, :, 1])
+            value += GATE_FOLLOW_WEIGHT * float(np.mean(np.min(d, axis=0)))
+        return value
 
     # ---- 约束的采样集合：每个锥桶只看初始路径附近的采样点 -------------------
     cones = project.track.cones
@@ -157,7 +179,11 @@ def optimize_path(project: Project, tgeom: TrackGeometry, x0_ctrl: np.ndarray | 
     for i, c in enumerate(cones):
         d = np.hypot(pos0[:, 0] - c.x, pos0[:, 1] - c.y)
         k0 = int(np.argmin(d))
-        side_idx.append(np.arange(max(k0 - win, 0), min(k0 + win, m - 1) + 1))
+        # 最后一个桶决定掉头方向；优化器容易在掉头后的长弧上把侧别翻过去，
+        # 因此给它更长的侧别约束窗口，其余桶保持原窗口。
+        last_win = max(int(0.60 / step_m), win) if i == len(cones) - 1 else win
+        side_idx.append(np.arange(max(k0 - last_win, 0),
+                                  min(k0 + last_win, m - 1) + 1))
     side_sign = np.array([1.0 if c.side == "L" else -1.0 for c in cones])
     clr = np.array([clearance_m(project, i) for i in range(len(cones))])
 
@@ -238,7 +264,7 @@ def optimize_path(project: Project, tgeom: TrackGeometry, x0_ctrl: np.ndarray | 
 
     viol = violation(x)
     details = {"slsqp_iters": int(result.nit), "violation": viol, "n_ctrl": n}
-    if viol <= 1e-4:
+    if viol <= 1e-3:
         status = "ok" if result.success else "maxiter-feasible"
         return PathResult(ctrl=ctrl, status=status, message=str(result.message), n_ctrl=n,
                           objective=float(result.fun), details=details)

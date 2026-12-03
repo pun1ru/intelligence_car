@@ -146,6 +146,7 @@ void app_state_step(app_state_t *state, const app_state_buttons_t *buttons,
     uint8_t calibrate_events;
     uint8_t fallen;
     uint8_t can_arm;
+    uint8_t navigation_ready;
     uint8_t support_can_arm;
     uint8_t support_pitch_in_range;
     uint8_t link_lost = 0U;
@@ -214,12 +215,16 @@ void app_state_step(app_state_t *state, const app_state_buttons_t *buttons,
         return;
     }
 
+#if (VEHICLE_SUPPORT_AUTO_ENABLE != 0U)
     support_pitch_in_range = ((state->vehicle_mode == APP_VEHICLE_BALANCE) &&
                               (attitude_valid != 0U) &&
                               isfinite(pitch_deg) &&
                               (pitch_deg >= VEHICLE_SUPPORT_AUTO_MIN_PITCH_DEG) &&
                               (pitch_deg <= VEHICLE_SUPPORT_AUTO_MAX_PITCH_DEG)) ?
                              1U : 0U;
+#else
+    support_pitch_in_range = 0U;
+#endif
     if (support_pitch_in_range != 0U)
     {
         state->support_pitch_age_ms = saturating_add(
@@ -265,11 +270,14 @@ void app_state_step(app_state_t *state, const app_state_buttons_t *buttons,
     }
 
     fallen = ((attitude_valid == 0U) || !isfinite(pitch_deg) ||
-              (fabsf(pitch_deg - BALANCE_UPRIGHT_PITCH_DEG) >
-               VEHICLE_FALL_PITCH_MAX_DEG)) ? 1U : 0U;
+              (pitch_deg > VEHICLE_FALL_FORWARD_PITCH_DEG) ||
+              (pitch_deg < VEHICLE_FALL_BACKWARD_PITCH_DEG)) ? 1U : 0U;
     can_arm = ((fallen == 0U) &&
                (fabsf(pitch_deg - BALANCE_UPRIGHT_PITCH_DEG) <=
                 VEHICLE_ARM_PITCH_MAX_DEG)) ? 1U : 0U;
+    navigation_ready = ((fallen == 0U) &&
+                        (fabsf(pitch_deg - BALANCE_UPRIGHT_PITCH_DEG) <=
+                         VEHICLE_NAV_ARM_PITCH_MAX_DEG)) ? 1U : 0U;
     support_can_arm = ((fallen == 0U) &&
                        (fabsf(pitch_deg - BALANCE_SUPPORT_TARGET_PITCH_DEG) <=
                         VEHICLE_SUPPORT_ARM_PITCH_MAX_DEG)) ? 1U : 0U;
@@ -382,7 +390,7 @@ void app_state_step(app_state_t *state, const app_state_buttons_t *buttons,
             (state->nav_tracking_paused == 0U) ? 1U : 0U;
         state->target_speed_m_s = 0.0f;
     }
-    else if ((can_arm != 0U) && (nav_short != 0U))
+    else if ((navigation_ready != 0U) && (nav_short != 0U))
     {
         state->vehicle_mode = APP_VEHICLE_NAVIGATION;
         state->target_speed_m_s = 0.0f;
@@ -406,8 +414,9 @@ void app_state_step(app_state_t *state, const app_state_buttons_t *buttons,
         {
             enter_protection(state);
         }
-        else if ((can_arm != 0U) &&
-                 ((command->value == SERIAL_STATE_BALANCE) ||
+        else if (((can_arm != 0U) &&
+                  (command->value == SERIAL_STATE_BALANCE)) ||
+                 ((navigation_ready != 0U) &&
                   (command->value == SERIAL_STATE_NAVIGATION)))
         {
             state->vehicle_mode = (command->value == SERIAL_STATE_BALANCE) ?

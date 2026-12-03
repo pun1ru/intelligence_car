@@ -1,0 +1,134 @@
+{
+  "vehicle": {
+    "wheel_track_m": 0.2,
+    "body_radius_m": null,
+    "v_max_m_s": 2.0,
+    "v_start_m_s": 0.0,
+    "ay_max_m_s2": 1.0,
+    "a_acc_m_s2": 0.6,
+    "a_dec_m_s2": 0.36,
+    "jerk_max_m_s3": 3.0,
+    "wheel_speed_max_m_s": 2.0,
+    "wheel_acc_max_m_s2": 3.0,
+    "omega_max_rad_s": 10.3,
+    "alpha_max_rad_s2": 30.0,
+    "kappa_max_1_m": 3.0
+  },
+  "planner": {
+    "safety_margin_m": 0.2,
+    "ds_m": 0.05,
+    "tail_m": null,
+    "w_k": 0.02,
+    "w_kp": 0.002,
+    "n_ctrl": null,
+    "dense_samples": 400,
+    "max_outer_iters": 6,
+    "slsqp_maxiter": 300,
+    "slp_max_iters": 80
+  },
+  "track": {
+    "cones": [
+      {
+        "x": 2.0,
+        "y": 0.0,
+        "radius_m": 0.1,
+        "side": "R"
+      },
+      {
+        "x": 4.0,
+        "y": 0.0,
+        "radius_m": 0.1,
+        "side": "L"
+      },
+      {
+        "x": 5.5,
+        "y": 0.0,
+        "radius_m": 0.1,
+        "side": "R"
+      },
+      {
+        "x": 7.0,
+        "y": 0.0,
+        "radius_m": 0.15,
+        "side": "L"
+      },
+      {
+        "x": 9.0,
+        "y": -1.25,
+        "radius_m": 0.15,
+        "side": "R"
+      }
+    ],
+    "start_line_x_m": 0.3,
+    "finish_y_m": null,
+    "return_gap_m": 0.3,
+    "guide": [
+      [
+        2.0,
+        0.51
+      ],
+      [
+        3.0,
+        0.0
+      ],
+      [
+        4.0,
+        -0.51
+      ],
+      [
+        4.75,
+        0.0
+      ],
+      [
+        5.5,
+        0.51
+      ],
+      [
+        6.25,
+        0.0
+      ],
+      [
+        6.828,
+        -0.48
+      ],
+      [
+        8.0,
+        -0.625
+      ],
+      [
+        9.27,
+        -0.818
+      ],
+      [
+        9.6,
+        -0.906
+      ],
+      [
+        9.89,
+        -1.252
+      ],
+      [
+        9.89,
+        -1.703
+      ],
+      [
+        9.6,
+        -2.049
+      ],
+      [
+        6.5,
+        -2.138
+      ],
+      [
+        3.4,
+        -2.138
+      ],
+      [
+        0.3,
+        -2.138
+      ]
+    ],
+    "zones": []
+  },
+  "surface": "floor"
+}

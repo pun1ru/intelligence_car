@@ -1,6 +1,8 @@
 #include "app_nav_path.h"
 
+#include <math.h>
 #include <stddef.h>
+#include "general_define.h"
 
 /*
  * 导航路径表（改这里，只改这里）
@@ -12,10 +14,10 @@
  *     (5.50,-0.35)R
  *     (7.00,-0.35)L
  *     (9.00,-1.60)R
- *   起跑线 x=0.30；末点 (-0.350,-2.372)。
- *   起点前约 1.0 m 保持直线，再平滑进入第 1 桶。
- *   416 点、点距 0.05 m，fingerprint 0b15097a，全部为地板。
- *   到过线约 20.007 m，规划通行时间约 33.851 s，线后尾段 0.75 m；
+ *   新增 0.93 m 直线起步区；原起跑线平移到 x=1.23，末点 (0.580,-2.372)。
+ *   原 11.01 轨迹整体向前平移 0.93 m，起步区在进入原起点前加速到 1.40 m/s。
+ *   435 点，起步区点距约 0.049 m，其余点距 0.05 m，全部为地板。
+ *   到原起跑线约 0.93 m，到原终点约 20.937 m，线后尾段 0.75 m；
  *   最大曲率约 2.081 1/m，拓扑、间隙和动力学检查均通过。
  *   安全余量为 0.10 m，锥桶最小余量约 0.10～0.15 m。
  * 坐标相对进入导航时的发车位置：+X 向前，+Y 向左，单位 m。
@@ -580,8 +582,14 @@ static const pure_pursuit_point_t nav_path_points[] =
 };
 #endif
 
-/* 11.01 导出的路径表，与 pathplanning/11.01/nav_path_points.inc 逐字节一致。 */
-#include "nav_path_points_11_01.inc"
+/* 测试模式 1：1.0/1.5 m 直线制动；测试模式 2：1.0 m 直行 + R0.4 m 右转 180° + 1.0 m 制动。 */
+#if (NAV_TEST_PATH_MODE == 1U)
+#include "nav_path_points_straight_brake_3m.inc"
+#elif (NAV_TEST_PATH_MODE == 2U)
+#include "nav_path_points_turn_brake.inc"
+#else
+#include "nav_path_points_11_01_runup093.inc"
+#endif
 
 uint16_t app_nav_path_count(void)
 {
@@ -599,38 +607,132 @@ const pure_pursuit_point_t *app_nav_path_points(void)
 
 float app_nav_path_speed_limit(uint16_t index)
 {
+#if (NAV_TEST_PATH_MODE == 1U)
+    float remaining_m;
+    float speed_m_s;
+
+    if (index <= NAV_TEST_STRAIGHT_BRAKE_START_INDEX)
+    {
+        return NAV_TEST_SPEED_MAX_MPS;
+    }
+    remaining_m = NAV_TEST_BRAKE_DISTANCE_M *
+                  (float)(NAV_TEST_STRAIGHT_PATH_LAST_INDEX - index) /
+                  (float)(NAV_TEST_STRAIGHT_PATH_LAST_INDEX -
+                          NAV_TEST_STRAIGHT_BRAKE_START_INDEX);
+    if (remaining_m <= 0.0f)
+    {
+        return 0.01f;
+    }
+    speed_m_s = sqrtf(2.0f * NAV_TEST_BRAKE_DECEL_M_S2 *
+                      remaining_m);
+    return (speed_m_s < 0.01f) ? 0.01f : speed_m_s;
+#elif (NAV_TEST_PATH_MODE == 2U)
+    float remaining_m;
+    float speed_m_s;
+
+    if (index <= NAV_TEST_TURN_START_INDEX)
+    {
+        return NAV_TEST_SPEED_MAX_MPS;
+    }
+    if (index <= NAV_TEST_BRAKE_START_INDEX)
+    {
+        return NAV_TEST_TURN_SPEED_MPS;
+    }
+    remaining_m = NAV_TEST_BRAKE_DISTANCE_M *
+                  (float)(NAV_TEST_PATH_LAST_INDEX - index) /
+                  (float)(NAV_TEST_PATH_LAST_INDEX -
+                          NAV_TEST_BRAKE_START_INDEX);
+    if (remaining_m <= 0.0f)
+    {
+        return 0.01f;
+    }
+    speed_m_s = sqrtf(2.0f * NAV_TEST_BRAKE_DECEL_M_S2 *
+                      remaining_m);
+    if (speed_m_s > NAV_TEST_SPEED_MAX_MPS)
+    {
+        speed_m_s = NAV_TEST_SPEED_MAX_MPS;
+    }
+    return (speed_m_s < 0.01f) ? 0.01f : speed_m_s;
+#else
     float blend;
     float phase;
 
-    /* 11.01 路径：第 1 桶约在 index 41，第 2 桶转弯约在 index 80。
-     * 从 index 20 提前限到 1.30 m/s，并保持到 index 80，给减速和转向
-     * 留出距离。第 2～3 桶 index 81～114 限到 1.50 m/s；第 3 桶约在
-     * index 115、第 4 桶转弯约在 index 147，index 115～155 也限到
-     * 1.50 m/s。第 4～5 桶接近段 index 156～184
-     * 用 smoothstep 从 1.50 平滑升到 1.80 m/s（全局弯道上限仍为 1.70）；
-     * U 弯入口约在 index 185、最紧处约在 index 205，
-     * 从 185 起局部上限 1.40 m/s。 */
-    if ((index >= 20U) && (index <= 80U))
-    {
-        return 1.30f;
-    }
-    if ((index >= 81U) && (index <= 114U))
-    {
-        return 1.50f;
-    }
-    if ((index >= 115U) && (index <= 155U))
-    {
-        return 1.50f;
-    }
-    if ((index >= 156U) && (index <= 184U))
-    {
-        phase = (float)(index - 156U) / 28.0f;
-        blend = phase * phase * (3.0f - 2.0f * phase);
-        return 1.50f + 0.30f * blend;
-    }
-    if ((index >= 185U) && (index <= 230U))
+    /* 0～18 为 0.93 m 直线起步区，限到 1.40 m/s；原路径索引统一加 19。
+     * 原 20～80 平移到 39～99，限 1.50；原 81～114 平移到 100～133，
+     * 限 1.50；原 115～155 平移到 134～174，限 1.55；原 156～184
+     * 平移到 175～204，限 1.55；原185～230平移到205～249，U弯保持1.50。
+     * 索引310～409为最后5m升速段，目标从3.65平滑升到4.30；
+     * 410～419保持4.30到过线；其余未单独限速路段保持3.65。 */
+    if (index <= 18U)
     {
         return 1.40f;
     }
+    if ((index >= 39U) && (index <= 99U))
+    {
+        return 1.50f;
+    }
+    if ((index >= 100U) && (index <= 133U))
+    {
+        return 1.50f;
+    }
+    if ((index >= 134U) && (index <= 174U))
+    {
+        return 1.55f;
+    }
+    if ((index >= 175U) && (index <= 204U))
+    {
+        return 1.55f;
+    }
+    if ((index >= 205U) && (index <= 249U))
+    {
+        return 1.50f;
+    }
+    if ((index >= 310U) && (index <= 409U))
+    {
+        phase = (float)(index - 310U) / 99.0f;
+        blend = phase * phase * (3.0f - 2.0f * phase);
+        return 3.65f + 0.65f * blend;
+    }
+    if ((index >= 410U) && (index <= 419U))
+    {
+        return 4.30f;
+    }
+    return 3.65f;
+#endif
+}
+
+float app_nav_path_accel_limit(uint16_t index)
+{
+#if (NAV_TEST_PATH_MODE != 0U)
+    (void)index;
+    return NAV_TRACKING_ACCEL_M_S2;
+#else
+    /* U 弯在索引 249 左右结束。出弯直道前 3 m 用 1.9 m/s²，
+     * 随后 5 m 用 1.5 m/s²；其余路段沿用全局 1.6 m/s²。 */
+    if ((index >= 250U) && (index <= 309U))
+    {
+        return 1.90f;
+    }
+    if ((index >= 310U) && (index <= 409U))
+    {
+        return 1.50f;
+    }
+    return 1.60f;
+#endif
+}
+
+float app_nav_path_preview_m(uint16_t index)
+{
+#if (NAV_TEST_PATH_MODE != 0U)
+    (void)index;
     return 0.0f;
+#else
+    /* 只缩短 U 弯前短直线的预览距离，让该段利用自身低曲率加速；
+     * 索引199以后恢复全局1.5 m，保留进弯减速距离。 */
+    if ((index >= 175U) && (index <= 198U))
+    {
+        return 1.00f;
+    }
+    return 1.50f;
+#endif
 }

@@ -87,11 +87,19 @@ void app_nav_init(app_nav_state_t *state)
     state->config.lookahead_curve_max_m = NAV_TRACKING_LOOKAHEAD_MAX_M;
     state->config.speed_max_m_s = NAV_TRACKING_SPEED_MAX_M_S;
     state->config.speed_min_m_s = NAV_TRACKING_SPEED_MIN_M_S;
+#if (NAV_TEST_PATH_MODE != 0U)
+    state->config.slow_radius_m = NAV_TEST_CURVE_SLOW_RADIUS_M;
+#else
     state->config.slow_radius_m = NAV_TRACKING_SLOW_RADIUS_M;
+#endif
     state->config.preview_m = NAV_TRACKING_PREVIEW_M;
     state->config.ay_max_m_s2 = NAV_TRACKING_PREVIEW_AY_MAX_M_S2;
     state->config.preview_decel_m_s2 = NAV_TRACKING_PREVIEW_DECEL_M_S2;
+#if (NAV_TEST_PATH_MODE != 0U)
+    state->config.curve_speed_max_m_s = 0.0f;
+#else
     state->config.curve_speed_max_m_s = NAV_TRACKING_CURVE_SPEED_MAX_M_S;
+#endif
     state->config.goal_radius_m = NAV_TRACKING_GOAL_RADIUS_M;
     pure_pursuit_init(&state->pursuer);
     state->command = (app_nav_command_t){0};
@@ -239,6 +247,7 @@ void app_nav_step(app_nav_state_t *state, const app_pose_t *pose, float dt_s)
         }
     }
     state->config.lookahead_m = lookahead;
+    state->config.preview_m = app_nav_path_preview_m(state->pursuer.index);
 
     if (pure_pursuit_step(&state->config, &state->pursuer, points, count,
                           pose->x_m, pose->y_m, pose->heading_deg,
@@ -311,7 +320,7 @@ void app_nav_step(app_nav_state_t *state, const app_pose_t *pose, float dt_s)
 
         /* 加速度限幅：曲率是分段算的，速度目标会一跳一跳；直接下发会让车
          * 反复加速/刹车（车身前后晃）。这里限制每拍的变化量。 */
-        delta_max = NAV_TRACKING_ACCEL_M_S2 * dt_s;
+        delta_max = app_nav_path_accel_limit(state->pursuer.index) * dt_s;
         delta = state->command.target_speed_m_s - state->last_speed_m_s;
         if (delta > delta_max)
         {

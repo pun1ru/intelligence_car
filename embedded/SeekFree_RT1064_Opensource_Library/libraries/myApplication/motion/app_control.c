@@ -352,8 +352,8 @@ uint8_t app_control_step(const app_state_t *state,
         !isfinite(speed_left_m_s) || !isfinite(speed_right_m_s) ||
         !isfinite(attitude->pitch) ||
         !isfinite(attitude->pitch_rate_dps) ||
-        (fabsf(attitude->pitch - BALANCE_UPRIGHT_PITCH_DEG) >
-         VEHICLE_FALL_PITCH_MAX_DEG))
+        (attitude->pitch > VEHICLE_FALL_FORWARD_PITCH_DEG) ||
+        (attitude->pitch < VEHICLE_FALL_BACKWARD_PITCH_DEG))
     {
         balance_fault_latched = 1U;
         app_balance_reset(&angle_control);

@@ -14,6 +14,26 @@
 #define ESTIMATE_TASK_PERIOD_MS 1U
 #define CONTROL_TASK_PERIOD_MS 5U
 #define RECEIVE_TASK_PERIOD_MS 1U
+
+/* 0 = 比赛路径，1 = 1.5 m 直行 + 1.5 m 制动，
+ * 2 = 1.0 m 直行 + R0.4 m 右转 180° + 1.0 m 制动。 */
+#define NAV_TEST_PATH_MODE 2U
+#define NAV_TEST_LEAD_STRAIGHT_M 1.0f
+#define NAV_TEST_TURN_RADIUS_M 0.4f
+#define NAV_TEST_TURN_ANGLE_DEG 180.0f
+#define NAV_TEST_BRAKE_DISTANCE_M 1.0f
+#define NAV_TEST_SPEED_MAX_MPS 1.2f
+#define NAV_TEST_TURN_SPEED_MPS 1.2f
+#define NAV_TEST_CURVE_SLOW_RADIUS_M 0.01f
+#define NAV_TEST_STRAIGHT_POINT_SPACING_M 0.05f
+#define NAV_TEST_STRAIGHT_BRAKE_START_INDEX 30U
+#define NAV_TEST_STRAIGHT_PATH_LAST_INDEX 60U
+#define NAV_TEST_TURN_START_INDEX 20U
+#define NAV_TEST_BRAKE_START_INDEX 46U
+#define NAV_TEST_PATH_LAST_INDEX 66U
+#define NAV_TEST_BRAKE_DECEL_M_S2 \
+    ((NAV_TEST_TURN_SPEED_MPS * NAV_TEST_TURN_SPEED_MPS) / \
+     (2.0f * NAV_TEST_BRAKE_DISTANCE_M))
 /* 发送时隙：发送任务每 SEND_TASK_PERIOD_MS 醒一次，一个时隙只发一帧。
  * 三种帧各自错开到不同时隙（见 send_task.c）。这样做的原因是实测无线模块
  * 吞吐有限（约 700 B/s）：三帧连发共 94 字节会被丢弃或截断，错开发送后才有余量。
@@ -97,18 +117,19 @@
 #define WHEEL_SPEED_PWM_LIMIT        ((float)MOTOR_TEST_MAX_PWM_DUTY)
 #define BALANCE_ANGLE_PERIOD_MS      5U
 #define BALANCE_SPEED_PERIOD_MS      20U
-#define BALANCE_UPRIGHT_PITCH_DEG    -90.0f
-#define BALANCE_ANGLE_TARGET_PITCH_DEG -92.0f
-#define BALANCE_SUPPORT_TARGET_PITCH_DEG -97.0f
+/* 当前机械姿态的零速平衡点约为 -73.5 deg。 */
+#define BALANCE_UPRIGHT_PITCH_DEG    -73.5f
+#define BALANCE_ANGLE_TARGET_PITCH_DEG -73.5f
+#define BALANCE_SUPPORT_TARGET_PITCH_DEG -80.5f
 #define BALANCE_ANGLE_PWM_LIMIT      3800.0f
 #define ATTITUDE_ROLL_SIGN           -1.0f
 /* 车体直立时重力主要落在 IMU 的 Y 轴，车辆 yaw 是绕该轴的旋转。实测 Yaw
  * 增大对应 gyro_y 减小，因此映射到车辆正航向时取反；不要使用 gyro_z。
  * 正负号必须先在台架绕竖直轴慢转确认，再开导航转向环。 */
 #define ATTITUDE_YAW_RATE_SIGN       -1.0f
-#define BALANCE_TARGET_TILT_MAX_DEG  15.0f
-#define BALANCE_TARGET_TILT_FORWARD_MAX_DEG  10.0f
-#define BALANCE_TARGET_TILT_BACKWARD_MAX_DEG 5.0f
+#define BALANCE_TARGET_TILT_MAX_DEG  20.0f
+#define BALANCE_TARGET_TILT_FORWARD_MAX_DEG  20.0f
+#define BALANCE_TARGET_TILT_BACKWARD_MAX_DEG 20.0f
 /* 速度环允许的目标速度上限（也是串口/状态机目标的上限）。
  * 2026-11-14 三桶提速调参：1.40 基线连续两趟稳定（实际约 1.51~1.54 m/s），
  * 第一次直道提速改为 1.60，之后逐步提高到 2.00；比赛路径阶段继续提高到
@@ -116,7 +137,11 @@
  * 倾倒，现回退 3.50。这个钳位在
  * app_balance_step 里作用于速度环输入，
  * 导航上限、弯道上限和这里必须一起改。 */
-#define BALANCE_SPEED_TARGET_MAX_MPS 3.65f
+#if (NAV_TEST_PATH_MODE != 0U)
+#define BALANCE_SPEED_TARGET_MAX_MPS NAV_TEST_SPEED_MAX_MPS
+#else
+#define BALANCE_SPEED_TARGET_MAX_MPS 4.3f
+#endif
 #define WHEEL_SPEED_KP               5000.0f
 #define WHEEL_SPEED_KI               0.0f
 #define WHEEL_SPEED_KD               100.0f
@@ -153,6 +178,7 @@
 #define BALANCE_STEERING_TARGET_FILTER_ALPHA 0.25f
 #define BALANCE_STEERING_ENABLE_DEFAULT 0U
 #define CONTROL_PID_D_FILTER_ALPHA   0.6f
+#define BALANCE_SPEED_TILT_FILTER_ALPHA 0.3f
 
 #define VEHICLE_BUTTON_DEBOUNCE_MS   30U
 /* 长按判定时间。C13 长按用于终止路径跟踪（回到平衡）；短按动作在
@@ -243,7 +269,7 @@
  * 1.20（晚，run29）→ 1.40（晚，run31：过线 8.08 s、1.39 m/s）→
  * 1.50 → 2.00（2026-11-14 试验）→ 1.40 基线 → 1.60 → 1.70 → 1.80 →
  * 1.90 → 2.00 → 2.20 → 2.40 → 2.70 → 3.00 → 3.50 → 3.80（实车后仰倾倒，
- * 已回退）→ 3.50 → 3.60 → **3.65**（当前直道上限，继续单变量验证）。
+ * 已回退）→ 3.50 → 3.60 → 3.65 → **4.30**（仅用于最后5 m升速段）。
  * run29（1.20）：过线 8.39 s / 1.20、`target_pitch=-97°` 占比 41%→23%；
  * run31（1.40）：过线 8.08 s / 1.39、桶2 0.259、max|yaw| 2.77、roll 7.71、
  * pitch 最低 -95.20——比 1.20 快 0.31 s，安全指标全部持平或更好。
@@ -253,9 +279,13 @@
  * 明显恶化；2026-11-14 修正 yaw rate 反馈和固定前视后，1.00 单趟三桶
  * 0.308/0.307/0.273 m、横摆明显下降；随后按用户要求把弯速和直道上限一起
  * 从 1.50 再提到 2.00 m/s 试验；2.0 首跑没有改善过线时间，现恢复 1.40。
- * 上限受 BALANCE_SPEED_TARGET_MAX_MPS（**3.5**）约束——改直道上限时两者必须同步，
+ * 上限受 BALANCE_SPEED_TARGET_MAX_MPS（**4.0**）约束——改直道上限时两者必须同步，
  * 否则速度环输入会被截住。 */
-#define NAV_TRACKING_SPEED_MAX_M_S   3.65f
+#if (NAV_TEST_PATH_MODE != 0U)
+#define NAV_TRACKING_SPEED_MAX_M_S   NAV_TEST_SPEED_MAX_MPS
+#else
+#define NAV_TRACKING_SPEED_MAX_M_S   4.30f
+#endif
 #define NAV_TRACKING_SPEED_MIN_M_S   0.15f
 /* 弯道目标上限：preview 前方 1.5 m 内检测到 κ≥1.0 的弯时，目标速度压到
  * 该值，包括弯前接近段；直道仍用 SPEED_MAX。1.10 实测未提速且俯仰饱和更多，
@@ -291,16 +321,26 @@
 #define NAV_TRACKING_PREVIEW_AY_MAX_M_S2  2.50f
 #define NAV_TRACKING_PREVIEW_DECEL_M_S2   0.30f
 #define NAV_TRACKING_GOAL_RADIUS_M   0.10f
+/* 调车时允许从地板姿态 C14 起立；比赛发车前必须改回 0U。 */
+#define VEHICLE_TUNING_WIDE_ARM_ENABLE 1U
+#if (VEHICLE_TUNING_WIDE_ARM_ENABLE != 0U)
+#define VEHICLE_ARM_PITCH_MAX_DEG    30.0f
+#else
 #define VEHICLE_ARM_PITCH_MAX_DEG    10.0f
+#endif
+#define VEHICLE_NAV_ARM_PITCH_MAX_DEG 10.0f
 #define VEHICLE_SUPPORT_ARM_PITCH_MAX_DEG 4.0f
-#define VEHICLE_SUPPORT_AUTO_MIN_PITCH_DEG -100.0f
-#define VEHICLE_SUPPORT_AUTO_MAX_PITCH_DEG -96.0f
+#define VEHICLE_SUPPORT_AUTO_ENABLE 0U
+#define VEHICLE_SUPPORT_AUTO_MIN_PITCH_DEG -83.5f
+#define VEHICLE_SUPPORT_AUTO_MAX_PITCH_DEG -79.5f
 #define VEHICLE_SUPPORT_AUTO_ENTER_MS 500U
-#define VEHICLE_SUPPORT_EXIT_PITCH_DEG -96.0f
+#define VEHICLE_SUPPORT_EXIT_PITCH_DEG -79.5f
 #define VEHICLE_SUPPORT_EXIT_MS 100U
 #define VEHICLE_BALANCE_ENTRY_KICK_SPEED_MPS 0.15f
 #define VEHICLE_BALANCE_ENTRY_KICK_MS         100U
-#define VEHICLE_FALL_PITCH_MAX_DEG   45.0f
+/* 当前姿态范围的后侧边界为 -105 deg，前倾保护提前在 -25 deg 触发。 */
+#define VEHICLE_FALL_FORWARD_PITCH_DEG  -25.0f
+#define VEHICLE_FALL_BACKWARD_PITCH_DEG -105.0f
 #define VEHICLE_SERIAL_TIMEOUT_MS    500U
 
 /* Encoder-only lift diagnostic.  This is deliberately a telemetry flag and
