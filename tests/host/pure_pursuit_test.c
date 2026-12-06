@@ -59,6 +59,7 @@ static pure_pursuit_config_t test_config(void)
     config.slow_radius_m = 0.50f;
     config.preview_m = 0.60f;
     config.ay_max_m_s2 = 0.60f;
+    config.ay_radius_gain_m_s2_per_m = 0.0f;
     config.preview_decel_m_s2 = 0.30f;
     config.curve_speed_max_m_s = 0.0f;
     config.goal_radius_m = 0.10f;
@@ -289,6 +290,12 @@ static void test_curve_speed_cap(void)
         {0.0f, 0.0f, 0U}, {0.5f, 0.0f, 0U},
         {1.0f, 0.0f, 0U}, {1.5f, 0.35f, 0U}
     };
+    const pure_pursuit_point_t curvature_path[] =
+    {
+        {0.00f, 0.00f, 0U}, {0.05f, 0.00f, 0U},
+        {0.10f, 0.01f, 0U}, {0.15f, 0.04f, 0U},
+        {0.20f, 0.09f, 0U}, {0.25f, 0.16f, 0U}
+    };
 
     config.speed_max_m_s = 1.0f;
     config.ay_max_m_s2 = 2.0f;
@@ -298,6 +305,13 @@ static void test_curve_speed_cap(void)
     (void)pure_pursuit_step(&config, &state, tight_path, 4U, 0.0f, 0.0f,
                             0.0f, &output);
     check_between("curve_cap/on_speed", output.target_speed_m_s, 0.79f, 0.81f);
+    pure_pursuit_init(&state);
+    (void)pure_pursuit_step(
+        &config, &state, curvature_path,
+        (uint16_t)(sizeof(curvature_path) / sizeof(curvature_path[0])),
+        0.0f, 0.0f, 0.0f, &output);
+    check_between("curve_cap/left_curvature",
+                  output.path_curvature_per_m, 0.05f, 5.0f);
 
     config.curve_speed_max_m_s = 0.0f;
     pure_pursuit_init(&state);

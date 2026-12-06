@@ -26,6 +26,8 @@ static float app_nav_distance(float ax, float ay, float bx, float by)
     return sqrtf(dx * dx + dy * dy);
 }
 
+/* 半径越大，转向和侧倾通常更从容；按路径半径在 R0.30~R0.80
+ * 之间连续提高允许横向加速度，避免急弯和缓弯共用同一激进程度。 */
 /* 沿路径量"从车当前位置到终点还剩多远"。
  * 用"车 → 下一个路径点 + 从下一个点到终点"而不是"车 → 最近点 + 最近点之后"，
  * 因为前者在最近点附近是连续变化的；后者会在每次最近点切换时跳一个段长，
@@ -93,7 +95,13 @@ void app_nav_init(app_nav_state_t *state)
     state->config.slow_radius_m = NAV_TRACKING_SLOW_RADIUS_M;
 #endif
     state->config.preview_m = NAV_TRACKING_PREVIEW_M;
-    state->config.ay_max_m_s2 = NAV_TRACKING_PREVIEW_AY_MAX_M_S2;
+#if (NAV_TEST_PATH_MODE != 0U)
+    state->config.ay_max_m_s2 = NAV_LATERAL_LIMIT_TEST_AY_MPS2;
+    state->config.ay_radius_gain_m_s2_per_m = 0.0f;
+#else
+    state->config.ay_max_m_s2 = NAV_LATERAL_AY_BASE_MPS2;
+    state->config.ay_radius_gain_m_s2_per_m = NAV_LATERAL_AY_PER_RADIUS;
+#endif
     state->config.preview_decel_m_s2 = NAV_TRACKING_PREVIEW_DECEL_M_S2;
 #if (NAV_TEST_PATH_MODE != 0U)
     state->config.curve_speed_max_m_s = 0.0f;
@@ -111,6 +119,8 @@ void app_nav_init(app_nav_state_t *state)
      * 若按最高速初始化，第一拍目标就是 speed_max，preview 的弯速目标会被
      * 加速度限幅从最高速慢慢往下拉，实车先冲到约 1.0 m/s 再急刹。 */
     state->last_speed_m_s = 0.0f;
+    state->speed_accel_m_s2 = 0.0f;
+    state->last_path_curvature_per_m = 0.0f;
 }
 
 void app_nav_set_enabled(app_nav_state_t *state, uint8_t enabled)
@@ -129,6 +139,8 @@ void app_nav_set_enabled(app_nav_state_t *state, uint8_t enabled)
         state->paused = 0U;
         state->finished_latched = 0U;
         state->last_speed_m_s = 0.0f;
+        state->speed_accel_m_s2 = 0.0f;
+        state->last_path_curvature_per_m = 0.0f;
     }
 }
 
@@ -154,6 +166,8 @@ void app_nav_set_paused(app_nav_state_t *state, uint8_t paused)
      * 不会把暂停前的速度目标直接甩给速度环。 */
     state->command = (app_nav_command_t){0};
     state->last_speed_m_s = 0.0f;
+    state->speed_accel_m_s2 = 0.0f;
+    state->last_path_curvature_per_m = 0.0f;
 }
 
 uint8_t app_nav_paused(const app_nav_state_t *state)
@@ -170,10 +184,13 @@ void app_nav_reset(app_nav_state_t *state)
         state->paused = 0U;
         state->finished_latched = 0U;
         state->last_speed_m_s = 0.0f;
+        state->speed_accel_m_s2 = 0.0f;
+        state->last_path_curvature_per_m = 0.0f;
     }
 }
 
-void app_nav_step(app_nav_state_t *state, const app_pose_t *pose, float dt_s)
+void app_nav_step(app_nav_state_t *state, const app_pose_t *pose,
+                  float current_speed_m_s, float dt_s)
 {
     pure_pursuit_output_t output;
     uint16_t count;
@@ -181,8 +198,11 @@ void app_nav_step(app_nav_state_t *state, const app_pose_t *pose, float dt_s)
     float lookahead;
     float lookahead_max;
     float speed_limit;
-    float delta;
-    float delta_max;
+    float requested_speed_m_s;
+    float speed_error;
+    float desired_accel;
+    float accel_limit;
+    float accel_change_max;
 
     if (state == NULL)
     {
@@ -200,11 +220,17 @@ void app_nav_step(app_nav_state_t *state, const app_pose_t *pose, float dt_s)
         /* 暂停：不产生任何指令，但保留 pursuer 的进度。速度状态归零，
          * 恢复后按加速度限幅重新加速。 */
         state->last_speed_m_s = 0.0f;
+        state->speed_accel_m_s2 = 0.0f;
+        state->last_path_curvature_per_m = 0.0f;
         return;
     }
     if ((pose == NULL) || (pose->valid == 0U))
     {
         /* 位姿不可信：宁可不跟踪，也不要用错的原点去算航向 */
+        return;
+    }
+    if (!isfinite(current_speed_m_s))
+    {
         return;
     }
     count = app_nav_path_count();
@@ -247,7 +273,17 @@ void app_nav_step(app_nav_state_t *state, const app_pose_t *pose, float dt_s)
         }
     }
     state->config.lookahead_m = lookahead;
-    state->config.preview_m = app_nav_path_preview_m(state->pursuer.index);
+    state->config.preview_m = app_nav_path_preview_m(
+        state->pursuer.index, fabsf(current_speed_m_s));
+#if (NAV_TEST_PATH_MODE != 0U)
+    /* 定半径标定时只设定目标横向加速度，速度由当前曲率自动计算：
+     * v = sqrt(AY_target / kappa)。 */
+    state->config.ay_max_m_s2 = NAV_LATERAL_LIMIT_TEST_AY_MPS2;
+    state->config.ay_radius_gain_m_s2_per_m = 0.0f;
+#else
+    state->config.ay_max_m_s2 = NAV_LATERAL_AY_BASE_MPS2;
+    state->config.ay_radius_gain_m_s2_per_m = NAV_LATERAL_AY_PER_RADIUS;
+#endif
 
     if (pure_pursuit_step(&state->config, &state->pursuer, points, count,
                           pose->x_m, pose->y_m, pose->heading_deg,
@@ -264,7 +300,9 @@ void app_nav_step(app_nav_state_t *state, const app_pose_t *pose, float dt_s)
     state->command.target_yaw_deg =
         app_nav_wrap_deg(pose->yaw_offset_deg + output.target_heading_deg);
     state->command.cross_track_m = output.cross_track_m;
+    state->command.path_curvature_per_m = output.path_curvature_per_m;
     state->command.target_index = output.target_index;
+    state->last_path_curvature_per_m = output.path_curvature_per_m;
     speed_limit = app_nav_path_speed_limit(state->pursuer.index);
     if ((speed_limit > 0.0f) &&
         (state->command.target_speed_m_s > speed_limit))
@@ -288,6 +326,7 @@ void app_nav_step(app_nav_state_t *state, const app_pose_t *pose, float dt_s)
          * 末段方向由最后两个路径点算；路径只有 1 个点时保持当前朝向。 */
         state->command.finished = 1U;
         state->command.target_speed_m_s = 0.0f;
+        state->command.path_curvature_per_m = 0.0f;
         if (count >= 2U)
         {
             state->command.target_heading_deg = atan2f(
@@ -318,17 +357,77 @@ void app_nav_step(app_nav_state_t *state, const app_pose_t *pose, float dt_s)
             }
         }
 
-        /* 加速度限幅：曲率是分段算的，速度目标会一跳一跳；直接下发会让车
-         * 反复加速/刹车（车身前后晃）。这里限制每拍的变化量。 */
-        delta_max = app_nav_path_accel_limit(state->pursuer.index) * dt_s;
-        delta = state->command.target_speed_m_s - state->last_speed_m_s;
-        if (delta > delta_max)
+        /* 加速度直接由“规划目标速度 - 当前轮速”生成：误差大时加速度大，
+         * 接近目标时连续减小，再由 jerk 限幅消除加速度突变。 */
+        requested_speed_m_s = state->command.target_speed_m_s;
+        accel_limit = app_nav_path_accel_limit(state->pursuer.index);
+        /* 出弯时实际轮速可能已经高于仍被弯速限制的目标值。前方重新允许
+         * 加速后，把目标先对齐到当前实际速度，而不是从旧的低目标一格一格
+         * 追上来；对齐只消除虚假的制动等待，不会让目标超过当前轮速。 */
+        if ((requested_speed_m_s > current_speed_m_s) &&
+            (current_speed_m_s >
+             state->last_speed_m_s +
+             NAV_TRACKING_TARGET_CATCHUP_MIN_MPS))
         {
-            state->command.target_speed_m_s = state->last_speed_m_s + delta_max;
+            state->last_speed_m_s = current_speed_m_s;
+            state->speed_accel_m_s2 = 0.0f;
         }
-        else if (delta < -delta_max)
+        speed_error = requested_speed_m_s - current_speed_m_s;
+        desired_accel = speed_error *
+            ((speed_error >= 0.0f) ? NAV_TRACKING_ACCEL_ERROR_GAIN :
+                                     NAV_TRACKING_DECEL_ERROR_GAIN);
+        if (desired_accel > accel_limit)
         {
-            state->command.target_speed_m_s = state->last_speed_m_s - delta_max;
+            desired_accel = accel_limit;
+        }
+        else if (desired_accel < -accel_limit)
+        {
+            desired_accel = -accel_limit;
+        }
+        accel_change_max = NAV_TRACKING_JERK_M_S3 * dt_s;
+        if (desired_accel > state->speed_accel_m_s2 + accel_change_max)
+        {
+            state->speed_accel_m_s2 += accel_change_max;
+        }
+        else if (desired_accel <
+                 state->speed_accel_m_s2 - accel_change_max)
+        {
+            state->speed_accel_m_s2 -= accel_change_max;
+        }
+        else
+        {
+            state->speed_accel_m_s2 = desired_accel;
+        }
+        state->command.target_speed_m_s =
+            state->last_speed_m_s + state->speed_accel_m_s2 * dt_s;
+        /* 平滑后的命令只能朝请求值移动，不能越过请求值。尤其当请求速度
+         * 已经下降、但上一拍仍保留正向加速度时，若按速度差乘积判断，命令
+         * 会继续超过 NAV_TEST_SPEED_MAX_MPS。这里显式限制在上一拍与请求值之间。 */
+        if (requested_speed_m_s >= state->last_speed_m_s)
+        {
+            if (state->command.target_speed_m_s <
+                state->last_speed_m_s)
+            {
+                state->command.target_speed_m_s =
+                    state->last_speed_m_s;
+            }
+            if (state->command.target_speed_m_s > requested_speed_m_s)
+            {
+                state->command.target_speed_m_s = requested_speed_m_s;
+            }
+        }
+        else
+        {
+            if (state->command.target_speed_m_s >
+                state->last_speed_m_s)
+            {
+                state->command.target_speed_m_s =
+                    state->last_speed_m_s;
+            }
+            if (state->command.target_speed_m_s < requested_speed_m_s)
+            {
+                state->command.target_speed_m_s = requested_speed_m_s;
+            }
         }
         if (state->command.target_speed_m_s < 0.0f)
         {

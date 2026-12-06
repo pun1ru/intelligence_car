@@ -25,6 +25,7 @@ typedef struct
     float target_yaw_deg;    /* 目标航向，IMU 坐标系，可直接给转向环 */
     float target_heading_deg;/* 路径坐标系下的期望航向，仅用于调试观察 */
     float cross_track_m;     /* 到路径的横向偏差，正=在路径左侧 */
+    float path_curvature_per_m;
     uint16_t target_index;   /* 当前前视点在路径表中的序号 */
 } app_nav_command_t;
 
@@ -43,6 +44,10 @@ typedef struct
     uint8_t finished_latched;
     /* 上一拍给出的目标速度，用来算"随速度变化的前视距离"和加速度限幅。 */
     float last_speed_m_s;
+    /* 当前目标速度的加速度；由 jerk 限幅逐拍改变，避免加速度突变。 */
+    float speed_accel_m_s2;
+    /* 上一拍路径曲率，用于按半径调整允许横向加速度。 */
+    float last_path_curvature_per_m;
 } app_nav_state_t;
 
 /* 用 general_define.h 里的参数配置跟踪器；默认使能状态取
@@ -62,8 +67,10 @@ uint8_t app_nav_paused(const app_nav_state_t *state);
 void app_nav_reset(app_nav_state_t *state);
 
 /* 算一拍。pose 不可信、路径为空或参数非法时只把 active 清 0。
- * dt_s 用于速度目标的加速度限幅（decision_task 传真实 tick 差）。 */
-void app_nav_step(app_nav_state_t *state, const app_pose_t *pose, float dt_s);
+ * current_speed_m_s 是当前左右轮中心速度；速度目标的加速度按
+ * (规划目标速度 - 当前速度) 生成，再由 jerk 限幅。 */
+void app_nav_step(app_nav_state_t *state, const app_pose_t *pose,
+                  float current_speed_m_s, float dt_s);
 
 /* 取最近一次指令快照（拷贝）。 */
 void app_nav_snapshot(const app_nav_state_t *state, app_nav_command_t *command);

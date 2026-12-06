@@ -90,7 +90,7 @@ static float pure_pursuit_curvature_at(const pure_pursuit_point_t *path,
 /* 速度限速用带窗口平均的路径曲率。0.05 m 密点上的单点曲率噪声很大，
  * 直接拿相邻三点会把长直线误判成弯。先累加有符号曲率，让直线上的
  * 左右交替台阶相互抵消，再取绝对值；平滑只用于限速，不改变转向指令。 */
-static float pure_pursuit_smoothed_curvature(
+static float pure_pursuit_smoothed_signed_curvature(
     const pure_pursuit_point_t *path, uint16_t count, uint16_t index,
     float window_m)
 {
@@ -122,7 +122,15 @@ static float pure_pursuit_smoothed_curvature(
                                        path[i + 1U].y_m);
         i++;
     }
-    return (samples > 0U) ? fabsf(sum / (float)samples) : 0.0f;
+    return (samples > 0U) ? (sum / (float)samples) : 0.0f;
+}
+
+static float pure_pursuit_smoothed_curvature(
+    const pure_pursuit_point_t *path, uint16_t count, uint16_t index,
+    float window_m)
+{
+    return fabsf(pure_pursuit_smoothed_signed_curvature(
+        path, count, index, window_m));
 }
 
 /* 某条曲率对应的弯速：v = sqrt(ay_max / kappa)，再限到 [min, max]。
@@ -130,11 +138,17 @@ static float pure_pursuit_smoothed_curvature(
 static float pure_pursuit_curve_speed(const pure_pursuit_config_t *config,
                                       float curvature)
 {
+    float ay_limit;
     float speed;
 
     if (curvature > PURE_PURSUIT_MIN_CURVATURE)
     {
-        speed = sqrtf(config->ay_max_m_s2 / curvature);
+        ay_limit = config->ay_max_m_s2;
+        if (config->ay_radius_gain_m_s2_per_m > 0.0f)
+        {
+            ay_limit += config->ay_radius_gain_m_s2_per_m / curvature;
+        }
+        speed = sqrtf(ay_limit / curvature);
     }
     else
     {
@@ -274,6 +288,8 @@ static uint8_t pure_pursuit_config_valid(const pure_pursuit_config_t *config)
             (config->slow_radius_m > 0.0f) && isfinite(config->preview_m) &&
             (config->preview_m >= 0.0f) && isfinite(config->ay_max_m_s2) &&
             (config->ay_max_m_s2 >= 0.0f) &&
+            isfinite(config->ay_radius_gain_m_s2_per_m) &&
+            (config->ay_radius_gain_m_s2_per_m >= 0.0f) &&
             isfinite(config->preview_decel_m_s2) &&
             (config->preview_decel_m_s2 >= 0.0f) &&
             isfinite(config->curve_speed_max_m_s) &&
@@ -552,6 +568,9 @@ uint8_t pure_pursuit_step(const pure_pursuit_config_t *config,
     output->yaw_error_deg = yaw_error_deg;
     output->cross_track_m = pure_pursuit_cross_track(path, count, closest,
                                                      x_m, y_m);
+    output->path_curvature_per_m =
+        pure_pursuit_smoothed_signed_curvature(
+            path, count, closest, PURE_PURSUIT_SPEED_CURVATURE_WINDOW_M);
     output->target_index = target;
     output->finished =
         (((closest == (uint16_t)(count - 1U)) &&

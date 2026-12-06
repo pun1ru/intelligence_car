@@ -19,13 +19,14 @@
  * 2 = 1.0 m 直行 + R0.4 m 右转 180° + 1.0 m 制动，
  * 3 = 宿舍紧凑测试：1.2 m 直行 + R0.30 m 右转 180° + 0.7 m 制动，
  *     横向占位 0.60 m，适配宽约 0.98 m 的小场地。 */
-#define NAV_TEST_PATH_MODE 3U
+#define NAV_TEST_PATH_MODE 4U
 #define NAV_TEST_LEAD_STRAIGHT_M 1.0f
 #define NAV_TEST_TURN_RADIUS_M 0.4f
 #define NAV_TEST_TURN_ANGLE_DEG 180.0f
 #define NAV_TEST_BRAKE_DISTANCE_M 1.0f
-#define NAV_TEST_SPEED_MAX_MPS 1.4f
-#define NAV_TEST_TURN_SPEED_MPS 1.4f
+#define NAV_TEST_SPEED_MAX_MPS 4.5f
+#define NAV_TEST_TURN_SPEED_MPS 4.5f
+#define NAV_LATERAL_LIMIT_TEST_AY_MPS2 4.6f
 #define NAV_TEST_CURVE_SLOW_RADIUS_M 0.01f
 #define NAV_TEST_STRAIGHT_POINT_SPACING_M 0.05f
 #define NAV_TEST_STRAIGHT_BRAKE_START_INDEX 30U
@@ -39,17 +40,31 @@
 #define NAV_TEST_COMPACT_TURN_START_INDEX 24U
 #define NAV_TEST_COMPACT_BRAKE_START_INDEX 43U
 #define NAV_TEST_COMPACT_PATH_LAST_INDEX 57U
+#define NAV_TEST_MEDIUM_LEAD_STRAIGHT_M 2.0f
+#define NAV_TEST_MEDIUM_TURN_RADIUS_M 0.40f
+#define NAV_TEST_MEDIUM_BRAKE_DISTANCE_M 2.0f
+#define NAV_TEST_MEDIUM_TURN_START_INDEX 40U
+#define NAV_TEST_MEDIUM_BRAKE_START_INDEX 71U
+#define NAV_TEST_MEDIUM_PATH_LAST_INDEX 111U
+#define NAV_TEST_MEDIUM_BRAKE_DECEL_M_S2 1.0f
+#define NAV_TEST_MEDIUM_POINT_SPACING_M 0.05f
+#define NAV_TEST_MEDIUM_MAX_POINTS 192U
+#define NAV_TEST_LARGE_LEAD_STRAIGHT_M 1.0f
+#define NAV_TEST_LARGE_TURN_RADIUS_M 0.80f
+#define NAV_TEST_LARGE_BRAKE_DISTANCE_M 0.3f
+#define NAV_TEST_LARGE_TURN_START_INDEX 20U
+#define NAV_TEST_LARGE_BRAKE_START_INDEX 46U
+#define NAV_TEST_LARGE_PATH_LAST_INDEX 52U
+#define NAV_TEST_LARGE_BRAKE_DECEL_M_S2 1.0f
 #define NAV_TEST_BRAKE_DECEL_M_S2 \
     ((NAV_TEST_TURN_SPEED_MPS * NAV_TEST_TURN_SPEED_MPS) / \
      (2.0f * NAV_TEST_BRAKE_DISTANCE_M))
-#define NAV_TEST_COMPACT_BRAKE_DECEL_M_S2 \
-    ((NAV_TEST_TURN_SPEED_MPS * NAV_TEST_TURN_SPEED_MPS) / \
-     (2.0f * NAV_TEST_COMPACT_BRAKE_DISTANCE_M))
+#define NAV_TEST_COMPACT_BRAKE_DECEL_M_S2 1.0f
 /* 比赛路径每点限速表：1 = 读取路径 inc 里的 nav_path_speed_cm_s[]
  * （由 pathplanning 的 nav_path_snippet 按规划器速度剖面导出）；
  * 0 = 回退到手写索引区间。测试模式不受影响。 */
 #define NAV_PATH_SPEED_TABLE_ENABLE 1U
-
+#define NAV_COMPETITION_DYNAMIC_SPEED_ONLY 1U
 /* 发送时隙：发送任务每 SEND_TASK_PERIOD_MS 醒一次，一个时隙只发一帧。
  * 三种帧各自错开到不同时隙（见 send_task.c）。这样做的原因是实测无线模块
  * 吞吐有限（约 700 B/s）：三帧连发共 94 字节会被丢弃或截断，错开发送后才有余量。
@@ -113,7 +128,7 @@
 #define WHEEL_RIGHT_PWM_FORWARD_LEVEL 0U
 #define MOTOR_PWM_FREQUENCY_HZ       17000U
 #define MOTOR_TEST_TARGET_SPEED_MPS 1.0f
-#define MOTOR_TEST_MAX_PWM_DUTY     5000U
+#define MOTOR_TEST_MAX_PWM_DUTY     6000U
 #define MOTOR_LEFT_PWM_CHANNEL       PWM2_MODULE0_CHA_C6
 #define MOTOR_LEFT_DIRECTION_PIN     C7
 #define MOTOR_RIGHT_PWM_CHANNEL      PWM2_MODULE1_CHA_C8
@@ -137,7 +152,7 @@
 #define BALANCE_UPRIGHT_PITCH_DEG    -73.5f
 #define BALANCE_ANGLE_TARGET_PITCH_DEG -73.5f
 #define BALANCE_SUPPORT_TARGET_PITCH_DEG -80.5f
-#define BALANCE_ANGLE_PWM_LIMIT      3800.0f
+#define BALANCE_ANGLE_PWM_LIMIT      6000.0f
 #define ATTITUDE_ROLL_SIGN           -1.0f
 /* 车体直立时重力主要落在 IMU 的 Y 轴，车辆 yaw 是绕该轴的旋转。实测 Yaw
  * 增大对应 gyro_y 减小，因此映射到车辆正航向时取反；不要使用 gyro_z。
@@ -156,7 +171,7 @@
 #if (NAV_TEST_PATH_MODE != 0U)
 #define BALANCE_SPEED_TARGET_MAX_MPS NAV_TEST_SPEED_MAX_MPS
 #else
-#define BALANCE_SPEED_TARGET_MAX_MPS 4.3f
+#define BALANCE_SPEED_TARGET_MAX_MPS 4.5f
 #endif
 #define WHEEL_SPEED_KP               5000.0f
 #define WHEEL_SPEED_KI               0.0f
@@ -185,13 +200,16 @@
  * 转向环 Kd=0 欠阻尼。加 2.0 后 run14 弯道 yaw 降到 3.8 rad/s；再加到 3.0
  * （run15/16）后回程反而更抖（return yaw 3.9/6.3 rad/s），所以退回 2.0。
  * 回程抖的主因还要看速度环（run15/16 target 0.8、实际 1.2~1.4）。 */
-#define BALANCE_STEERING_KD          2.0f
+#define BALANCE_STEERING_KD          3.0f
 #define BALANCE_STEERING_PWM_LIMIT   1000.0f
 #define BALANCE_STEERING_PWM_POLARITY 1.0f
 #define BALANCE_STEERING_FEEDFORWARD_PWM_PER_DEG 7.0f
+/* 路径曲率前馈：按当前速度计算期望 yaw rate
+ * (速度 × 曲率)，再对实际 yaw rate 做小增益闭环。 */
+#define BALANCE_STEERING_PATH_RATE_GAIN 2.0f
 /* 导航目标航向的一阶平滑系数（每 5 ms 更新）。只削掉路径点切换造成的
  * 20°级瞬时跳变，稳态弯道和直道修正不受影响。0.25 对应约 17 ms 时间常数。 */
-#define BALANCE_STEERING_TARGET_FILTER_ALPHA 0.25f
+#define BALANCE_STEERING_TARGET_FILTER_ALPHA 0.10f
 #define BALANCE_STEERING_ENABLE_DEFAULT 0U
 #define CONTROL_PID_D_FILTER_ALPHA   0.6f
 #define BALANCE_SPEED_TILT_FILTER_ALPHA 0.3f
@@ -262,7 +280,15 @@
  * 注意：这是"目标速度"的限幅，不是车的实际减速度；提前、平缓减速由
  * NAV_TRACKING_PREVIEW_DECEL_M_S2 的制动包络负责，不要靠把这个值调小来
  * 压后倾，否则目标降得更慢、车反而更晚刹。 */
-#define NAV_TRACKING_ACCEL_M_S2      1.60f
+#define NAV_TRACKING_ACCEL_M_S2      1.20f
+/* 目标加速度 = 误差系数 × (规划目标速度 - 当前轮速中心速度)。
+ * 加速保持温和，超过目标时使用更积极的减速系数；两者都受 jerk 限幅。 */
+#define NAV_TRACKING_ACCEL_ERROR_GAIN 2.0f
+#define NAV_TRACKING_DECEL_ERROR_GAIN 3.0f
+#define NAV_TRACKING_TARGET_CATCHUP_MIN_MPS 0.05f
+/* 目标速度使用 jerk 受限的 S 曲线：加速度不会从 0 直接跳到上限，
+ * 而是每拍按此斜率逐渐建立或撤销，减少起步超调和进弯前的阶跃。 */
+#define NAV_TRACKING_JERK_M_S3       12.0f
 /* 终点前的减速曲线：目标速度 ≤ 增益 × 剩余距离（单位 1/s）。
  * 这条曲线的含义：减速度 = 增益 × 当前速度，所以增益就是"打算用多大减速度停车"。
  *
@@ -300,7 +326,7 @@
 #if (NAV_TEST_PATH_MODE != 0U)
 #define NAV_TRACKING_SPEED_MAX_M_S   NAV_TEST_SPEED_MAX_MPS
 #else
-#define NAV_TRACKING_SPEED_MAX_M_S   4.30f
+#define NAV_TRACKING_SPEED_MAX_M_S   4.50f
 #endif
 #define NAV_TRACKING_SPEED_MIN_M_S   0.15f
 /* 弯道目标上限：preview 前方 1.5 m 内检测到 κ≥1.0 的弯时，目标速度压到
@@ -312,7 +338,7 @@
  * 前视提高到 0.35 后，按用户要求继续提高到 1.30；随后在 1.50 下多趟
  * 出现第 2～3 桶横摆、转向饱和和后段倾倒，曾回退到 1.20 验证稳定；
  * 21.38 新轨迹与目标航向平滑连续两趟通过后，按用户要求恢复到 1.50。 */
-#define NAV_TRACKING_CURVE_SPEED_MAX_M_S 1.70f
+#define NAV_TRACKING_CURVE_SPEED_MAX_M_S 0.0f
 /* 几何曲率限速的慢速半径：R<此值时 v=speed_max*(R/SLOW_RADIUS)。
  * 2026-11-11 从 0.50 降到 0.45，让最紧弯的几何限速不低于 preview 的 0.8；
  * 否则 speed_max=1.0 时 R≈0.376 的桶1会被几何项压到 0.75。 */
@@ -334,8 +360,17 @@
  * PREVIEW_M=1.50、DECEL=0.30 只覆盖约 0.95 m/s 的目标降幅；若直道跑满
  * 2.00，弯前规划距离不足，可能晚刹，需实车重点检查。 */
 #define NAV_TRACKING_PREVIEW_M            1.50f
-#define NAV_TRACKING_PREVIEW_AY_MAX_M_S2  2.50f
-#define NAV_TRACKING_PREVIEW_DECEL_M_S2   0.30f
+#define NAV_TRACKING_PREVIEW_MAX_M        10.00f
+#define NAV_TRACKING_PREVIEW_MARGIN_M     0.80f
+#define NAV_TRACKING_PREVIEW_AY_MAX_M_S2  3.80f
+/* 大半径弯经实车验证更稳定：允许横向加速度从 R0.30 的 3.8
+ * 连续增加到 R0.80 的 6.0，避免小弯和大弯共用一个激进程度。 */
+#define NAV_TRACKING_PREVIEW_AY_LARGE_M_S2 6.00f
+#define NAV_TRACKING_PREVIEW_AY_RADIUS_MIN_M 0.30f
+#define NAV_TRACKING_PREVIEW_AY_RADIUS_MAX_M 0.80f
+#define NAV_LATERAL_AY_BASE_MPS2 4.50f
+#define NAV_LATERAL_AY_PER_RADIUS 1.244f
+#define NAV_TRACKING_PREVIEW_DECEL_M_S2   1.20f
 #define NAV_TRACKING_GOAL_RADIUS_M   0.10f
 /* 调车时允许从地板姿态 C14 起立；比赛发车前必须改回 0U。 */
 #define VEHICLE_TUNING_WIDE_ARM_ENABLE 1U

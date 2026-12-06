@@ -590,21 +590,94 @@ static const pure_pursuit_point_t nav_path_points[] =
 #include "nav_path_points_turn_brake.inc"
 #elif (NAV_TEST_PATH_MODE == 3U)
 #include "nav_path_points_turn_compact.inc"
+#elif (NAV_TEST_PATH_MODE == 4U)
+static pure_pursuit_point_t nav_path_points[NAV_TEST_MEDIUM_MAX_POINTS];
+static uint16_t nav_path_medium_count;
+static uint16_t nav_path_medium_brake_start_index;
+static uint8_t nav_path_medium_built;
+
+static void app_nav_path_build_medium_test(void)
+{
+    uint16_t index = 0U;
+    uint16_t i;
+    uint16_t lead_steps = (uint16_t)(
+        NAV_TEST_MEDIUM_LEAD_STRAIGHT_M /
+        NAV_TEST_MEDIUM_POINT_SPACING_M + 0.5f);
+    uint16_t arc_steps = (uint16_t)(
+        3.14159265358979f * NAV_TEST_MEDIUM_TURN_RADIUS_M /
+        NAV_TEST_MEDIUM_POINT_SPACING_M + 0.5f);
+    uint16_t brake_steps = (uint16_t)(
+        NAV_TEST_MEDIUM_BRAKE_DISTANCE_M /
+        NAV_TEST_MEDIUM_POINT_SPACING_M + 0.5f);
+
+    for (i = 0U; (i <= lead_steps) &&
+                (index < NAV_TEST_MEDIUM_MAX_POINTS); i++)
+    {
+        nav_path_points[index].x_m =
+            (float)i * NAV_TEST_MEDIUM_POINT_SPACING_M;
+        nav_path_points[index].y_m = 0.0f;
+        nav_path_points[index].surface = PURE_PURSUIT_SURFACE_FLOOR;
+        index++;
+    }
+    for (i = 1U; (i <= arc_steps) &&
+                (index < NAV_TEST_MEDIUM_MAX_POINTS); i++)
+    {
+        float angle = 3.14159265358979f * (float)i / (float)arc_steps;
+
+        nav_path_points[index].x_m = NAV_TEST_MEDIUM_LEAD_STRAIGHT_M +
+            NAV_TEST_MEDIUM_TURN_RADIUS_M * sinf(angle);
+        nav_path_points[index].y_m =
+            -NAV_TEST_MEDIUM_TURN_RADIUS_M +
+            NAV_TEST_MEDIUM_TURN_RADIUS_M * cosf(angle);
+        nav_path_points[index].surface = PURE_PURSUIT_SURFACE_FLOOR;
+        index++;
+    }
+    nav_path_medium_brake_start_index = (uint16_t)(index - 1U);
+    for (i = 1U; (i <= brake_steps) &&
+                (index < NAV_TEST_MEDIUM_MAX_POINTS); i++)
+    {
+        /* 180 度右转结束后的车头方向为 -X，制动直线继续沿 -X。 */
+        nav_path_points[index].x_m = NAV_TEST_MEDIUM_LEAD_STRAIGHT_M -
+            (float)i * NAV_TEST_MEDIUM_POINT_SPACING_M;
+        nav_path_points[index].y_m =
+            -2.0f * NAV_TEST_MEDIUM_TURN_RADIUS_M;
+        nav_path_points[index].surface = PURE_PURSUIT_SURFACE_FLOOR;
+        index++;
+    }
+    nav_path_medium_count = index;
+    nav_path_medium_built = 1U;
+}
+#elif (NAV_TEST_PATH_MODE == 5U)
+#include "nav_path_points_turn_large.inc"
 #else
-#include "nav_path_points_11_01_runup093.inc"
+#include "nav_path_points_12_6_9_14.inc"
 #endif
 
 uint16_t app_nav_path_count(void)
 {
+#if (NAV_TEST_PATH_MODE == 4U)
+    if (nav_path_medium_built == 0U)
+    {
+        app_nav_path_build_medium_test();
+    }
+    return nav_path_medium_count;
+#else
 #if (APP_NAV_PATH_DEFINED != 0)
     return (uint16_t)(sizeof(nav_path_points) / sizeof(nav_path_points[0]));
 #else
     return 0U;
 #endif
+#endif
 }
 
 const pure_pursuit_point_t *app_nav_path_points(void)
 {
+#if (NAV_TEST_PATH_MODE == 4U)
+    if (nav_path_medium_built == 0U)
+    {
+        app_nav_path_build_medium_test();
+    }
+#endif
     return nav_path_points;
 }
 
@@ -662,11 +735,12 @@ float app_nav_path_speed_limit(uint16_t index)
 
     if (index <= NAV_TEST_COMPACT_TURN_START_INDEX)
     {
+        /* 弯速由纯跟踪的曲率/制动预览动态给出，这里只保留全局上限。 */
         return NAV_TEST_SPEED_MAX_MPS;
     }
     if (index <= NAV_TEST_COMPACT_BRAKE_START_INDEX)
     {
-        return NAV_TEST_TURN_SPEED_MPS;
+        return NAV_TEST_SPEED_MAX_MPS;
     }
     remaining_m = NAV_TEST_COMPACT_BRAKE_DISTANCE_M *
                   (float)(NAV_TEST_COMPACT_PATH_LAST_INDEX - index) /
@@ -683,8 +757,55 @@ float app_nav_path_speed_limit(uint16_t index)
         speed_m_s = NAV_TEST_SPEED_MAX_MPS;
     }
     return (speed_m_s < 0.01f) ? 0.01f : speed_m_s;
+#elif (NAV_TEST_PATH_MODE == 4U)
+    float remaining_m;
+    float speed_m_s;
+
+    if (index <= nav_path_medium_brake_start_index)
+    {
+        return NAV_TEST_SPEED_MAX_MPS;
+    }
+    remaining_m = (float)(nav_path_medium_count - 1U - index) *
+                  NAV_TEST_MEDIUM_POINT_SPACING_M;
+    if (remaining_m <= 0.0f)
+    {
+        return 0.01f;
+    }
+    speed_m_s = sqrtf(2.0f * NAV_TEST_MEDIUM_BRAKE_DECEL_M_S2 *
+                      remaining_m);
+    if (speed_m_s > NAV_TEST_SPEED_MAX_MPS)
+    {
+        speed_m_s = NAV_TEST_SPEED_MAX_MPS;
+    }
+    return (speed_m_s < 0.01f) ? 0.01f : speed_m_s;
+#elif (NAV_TEST_PATH_MODE == 5U)
+    float remaining_m;
+    float speed_m_s;
+
+    if (index <= NAV_TEST_LARGE_BRAKE_START_INDEX)
+    {
+        return NAV_TEST_SPEED_MAX_MPS;
+    }
+    remaining_m = NAV_TEST_LARGE_BRAKE_DISTANCE_M *
+                  (float)(NAV_TEST_LARGE_PATH_LAST_INDEX - index) /
+                  (float)(NAV_TEST_LARGE_PATH_LAST_INDEX -
+                          NAV_TEST_LARGE_BRAKE_START_INDEX);
+    if (remaining_m <= 0.0f)
+    {
+        return 0.01f;
+    }
+    speed_m_s = sqrtf(2.0f * NAV_TEST_LARGE_BRAKE_DECEL_M_S2 *
+                      remaining_m);
+    if (speed_m_s > NAV_TEST_SPEED_MAX_MPS)
+    {
+        speed_m_s = NAV_TEST_SPEED_MAX_MPS;
+    }
+    return (speed_m_s < 0.01f) ? 0.01f : speed_m_s;
 #else
-#if (NAV_PATH_SPEED_TABLE_ENABLE != 0U)
+#if (NAV_COMPETITION_DYNAMIC_SPEED_ONLY != 0U)
+    (void)index;
+    return NAV_TRACKING_SPEED_MAX_M_S;
+#elif (NAV_PATH_SPEED_TABLE_ENABLE != 0U)
     uint16_t last_index = (uint16_t)(sizeof(nav_path_speed_cm_s) /
                                      sizeof(nav_path_speed_cm_s[0]) - 1U);
 
@@ -748,11 +869,10 @@ float app_nav_path_accel_limit(uint16_t index)
     (void)index;
     return NAV_TRACKING_ACCEL_M_S2;
 #else
-    /* U 弯在索引 249 左右结束。出弯直道前 3 m 用 1.9 m/s²，
-     * 随后 5 m 用 1.5 m/s²；其余路段沿用全局 1.6 m/s²。 */
-    if ((index >= 250U) && (index <= 309U))
+    /* U 弯出口先缓加速，让航向和横偏收敛，再开放更高加速度。 */
+    if ((index >= 229U) && (index <= 309U))
     {
-        return 1.90f;
+        return 1.20f;
     }
     if ((index >= 310U) && (index <= 409U))
     {
@@ -762,18 +882,29 @@ float app_nav_path_accel_limit(uint16_t index)
 #endif
 }
 
-float app_nav_path_preview_m(uint16_t index)
+float app_nav_path_preview_m(uint16_t index, float current_speed_m_s)
 {
-#if (NAV_TEST_PATH_MODE != 0U)
+    float preview_m = NAV_TRACKING_PREVIEW_M;
+    float speed_m_s = fabsf(current_speed_m_s);
+
     (void)index;
-    return 0.0f;
-#else
-    /* 只缩短 U 弯前短直线的预览距离，让该段利用自身低曲率加速；
-     * 索引199以后恢复全局1.5 m，保留进弯减速距离。 */
-    if ((index >= 175U) && (index <= 198U))
+    if (isfinite(speed_m_s) &&
+        (speed_m_s > 0.0f) &&
+        (NAV_TRACKING_PREVIEW_DECEL_M_S2 > 0.0f))
     {
-        return 1.00f;
+        float braking_m =
+            speed_m_s * speed_m_s /
+            (2.0f * NAV_TRACKING_PREVIEW_DECEL_M_S2);
+
+        braking_m += NAV_TRACKING_PREVIEW_MARGIN_M;
+        if (braking_m > preview_m)
+        {
+            preview_m = braking_m;
+        }
     }
-    return 1.50f;
-#endif
+    if (preview_m > NAV_TRACKING_PREVIEW_MAX_M)
+    {
+        preview_m = NAV_TRACKING_PREVIEW_MAX_M;
+    }
+    return preview_m;
 }
