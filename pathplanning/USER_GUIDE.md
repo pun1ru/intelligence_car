@@ -115,13 +115,15 @@ run_pathplanning.bat run my.json --out D:\out   # 规划并导出（验证未通
 | 文件 | 内容 | 谁用 |
 | --- | --- | --- |
 | `trajectory.h` / `trajectory.c` | `TrajectoryPoint{float x,y,yaw,curvature,velocity;}` 的 `const` 数组 `trajectory_points[]`，点数/过线点序号/点距/指纹宏，以及单独的 `trajectory_surface[]`（0=平整、1=草地） | 固件（方式 B） |
-| `nav_path_points.inc` | 与固件现有路径表同格式的 `{x,y,surface}` 表（surface 0=地板、1=草地），外加每点速度上限 `nav_path_speed_cm_s[]`（0.01 m/s，来自规划器速度剖面） | 固件（方式 A）、上位机显示 |
+| `nav_path_points.inc` | 与固件现有路径表同格式的 `{x,y,surface}` 表（surface 0=地板、1=草地），外加每点速度上限 `nav_path_speed_cm_s[]`（0.01 m/s，来自规划器速度剖面；当前比赛模式动态限速，不读这张表） | 固件（方式 A）、上位机显示 |
 | `trajectory.csv` / `.json` | 全部点、验证报告、工程参数、指纹 | 复盘、留档 |
 | `analysis.png` | 轨迹与锥桶安全区、曲率、速度、加速度、jerk、轮速（命令行还会有 `time.png`） | 看图 |
 
 单位：x/y = m，yaw = 度，curvature = 1/m，velocity = m/s。`TRAJECTORY_FINISH_INDEX` 是过线点序号，之后是制动尾段。
 
-每点限速表默认取规划器速度剖面，导出时可用 `speed_scale / speed_min_mps / speed_max_mps` 缩放和限幅。固件 `NAV_PATH_SPEED_TABLE_ENABLE=1` 时，比赛模式（`NAV_TEST_PATH_MODE=0`）的 `app_nav_path_speed_limit()` 直接读这张表；设为 0 则回退到手写索引区间。**前提**：规划器 `vehicle` 里的 `v_max / ay_max / a_acc / a_dec` 必须按实车能力标定，否则限速会偏保守或偏乐观。`TRAJECTORY_FINGERPRINT` 是路径指纹，用来核对"烧进去的是不是这一份"。占用只读段（flash）：以本文示例的 163 点为例，实测 `trajectory_points` 3260 字节、`trajectory_surface` 163 字节（armclang 编译后 `fromelf` 查看）。点距 0.05 m，路径越长占用越大。
+每点限速表默认取规划器速度剖面，导出时可用 `speed_scale / speed_min_mps / speed_max_mps` 缩放和限幅。
+
+**当前策略（2026-12-06 起）：比赛模式统一用动态限速。** `NAV_COMPETITION_DYNAMIC_SPEED_ONLY=1` 时，`app_nav_path_speed_limit()` 只返回全局上限，弯速由 `pure_pursuit` 按曲率和 `AY(R)` 在线计算，`nav_path_speed_cm_s[]` 不参与。只有把该宏改成 0 才会走 `NAV_PATH_SPEED_TABLE_ENABLE` 分支读表；读表前必须按实车能力重新规划导出（12.6 工程自带表是 `v_max=0.6` 的默认参数，全段 0.60 m/s，直接用会让车爬行）。`TRAJECTORY_FINGERPRINT` 是路径指纹，用来核对"烧进去的是不是这一份"。占用只读段（flash）：以本文示例的 163 点为例，实测 `trajectory_points` 3260 字节、`trajectory_surface` 163 字节（armclang 编译后 `fromelf` 查看）。点距 0.05 m，路径越长占用越大。
 
 ## 6. 接入嵌入式工程
 
@@ -138,7 +140,7 @@ static const pure_pursuit_point_t nav_path_points[] =
 };
 ```
 
-`app_nav_path_count()` / `app_nav_path_points()` 把它交给 `app_nav`，再传给 `pure_pursuit_step`。**固件当前只用 x、y 做几何跟踪**：目标速度由跟踪器的曲率/制动包络给出，再被路径表里的 `nav_path_speed_cm_s[]` 逐点上限截住（比赛模式）；目标航向由"车指向前视点"算出，转向没有曲率前馈。`surface` 已随点保存（0=地板、1=草地），但草地控制逻辑尚未实现；`yaw / curvature` 仍不参与控制，`velocity` 已作为每点限速表的来源。
+`app_nav_path_count()` / `app_nav_path_points()` 把它交给 `app_nav`，再传给 `pure_pursuit_step`。**固件当前只用 x、y 做几何跟踪**：目标速度由跟踪器的曲率/制动包络动态给出（`NAV_COMPETITION_DYNAMIC_SPEED_ONLY=1`，不读每点限速表）；目标航向由"车指向前视点"算出，转向没有曲率前馈。`surface` 已随点保存（0=地板、1=草地），但草地控制逻辑尚未实现；`yaw / curvature` 仍不参与控制，`velocity` 只用于导出 `nav_path_speed_cm_s[]`（当前不生效）。
 
 旧的两字段 `{x,y}` 路径表仍能编译，C 会把缺省字段初始化为 0；新导出统一写
 `{x, y, 0U}` 或 `{x, y, 1U}`，建议直接替换成新格式，避免"默认值"被误认为已标草地。
@@ -147,9 +149,9 @@ static const pure_pursuit_point_t nav_path_points[] =
 
 这是现在就能用的方式，格式与固件完全一致。
 
-1. 打开选中的路径 inc（比赛路径是 `libraries/myApplication/navigation/nav_path_points_11_01_runup093.inc`，测试模式对应各自文件）。导出的 inc 包含 `nav_path_points[]` 和 `nav_path_speed_cm_s[]` 两个数组。
+1. 打开选中的路径 inc（比赛路径是 `libraries/myApplication/navigation/nav_path_points_12_6_9_14.inc`，测试模式对应各自文件）。导出的 inc 包含 `nav_path_points[]` 和 `nav_path_speed_cm_s[]` 两个数组。
 2. 用新导出的内容整体替换该 inc（点表 + 限速表）；`uint16_t` 由 `app_nav_path.c` 已有的头文件链提供。
-3. 把 `NAV_TEST_PATH_MODE` 设为 **0**（比赛路径），并保持 `NAV_PATH_SPEED_TABLE_ENABLE=1`；若想回退手写限速，设 `NAV_PATH_SPEED_TABLE_ENABLE=0`。
+3. 把 `NAV_TEST_PATH_MODE` 设为 **0**（比赛路径）。当前默认 `NAV_COMPETITION_DYNAMIC_SPEED_ONLY=1`（动态限速），只需要点表，限速表不生效；若要用规划器速度剖面，才改成 0 并保持 `NAV_PATH_SPEED_TABLE_ENABLE=1`，且必须先按实车参数重规划。
 4. 更新 `app_nav_path.c` 顶部关于路径来源的注释（工程文件、指纹、点数）。
 5. Keil 里**保存**后重新编译、烧录（改完不保存再下载会烧旧文件）。
 
@@ -231,7 +233,7 @@ const TrajectoryPoint *app_nav_path_trajectory(void)
 
 | 字段 | 可以怎么用 | 接入位置 |
 | --- | --- | --- |
-| `velocity` | 目标速度取 `min(velocity[closest], 现有限速)`，再走现有加速度限幅，替代跟踪器自己估的曲率限速 | `app_nav_step` 里算 `target_speed_m_s` 处 |
+| `velocity` | 目标速度取 `min(velocity[closest], 现有限速)`，再走现有加速度限幅，替代跟踪器自己估的曲率限速（**2026-12-06 决定：暂不采用，比赛统一走动态限速**） | `app_nav_step` 里算 `target_speed_m_s` 处 |
 | `yaw` | 作为目标航向的前馈/参考，单位已是度；注意固件最终给转向环的是 `wrap(yaw_offset_deg + 路径坐标系航向)` | `app_nav_step` 里算 `target_yaw_deg` 处 |
 | `curvature` | 转向环的曲率前馈（现在没有），能减小内切和出弯外摆 | `app_control` 转向部分 |
 | `trajectory_surface` | 按地面类型选速度上限/前视等参数（草地逻辑尚未设计） | `app_nav_step` |

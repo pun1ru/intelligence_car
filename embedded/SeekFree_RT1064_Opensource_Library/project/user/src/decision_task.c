@@ -3,6 +3,7 @@
 #include "FreeRTOS.h"
 #include "app_nav.h"
 #include "app_pose.h"
+#include "control_task.h"
 #include "general_define.h"
 #include "queue.h"
 #include "receive_task.h"
@@ -191,7 +192,18 @@ void decision_task(void *pvParameters)
          * 电机"才需要导航状态（判断在 app_control 里）。这样台架验证可以在保护
          * 状态下手推着车做——电机不工作，零风险，也不需要改任何开关。
          * 位姿不可信时 app_nav_step 自己会把指令标为无效。 */
-        app_nav_step(&nav_state, &pose_state.pose, dt_s);
+        /* 速度目标的加速度由"规划目标 - 实测轮速"生成，所以要把控制任务
+         * 发布的左右轮速取过来。快照拿不到（控制任务尚未发布或超时）时按
+         * 0 处理：此时导航层只按加速度上限爬升目标，控制环仍按自身保护逻辑
+         * 工作，不会因为这个缺省值产生危险指令。 */
+        float wheel_speed_m_s = 0.0f;
+        app_control_telemetry_t control_telemetry;
+        if (control_task_get_snapshot(&control_telemetry) != 0U)
+        {
+            wheel_speed_m_s = 0.5f * (control_telemetry.left_speed_m_s +
+                                      control_telemetry.right_speed_m_s);
+        }
+        app_nav_step(&nav_state, &pose_state.pose, wheel_speed_m_s, dt_s);
 
         /* 不管这一拍算没算，都发布一次：valid 位会告诉上位机数据可不可信 */
         app_pose_snapshot(&pose_state, &snapshot.pose);

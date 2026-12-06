@@ -761,9 +761,19 @@ float app_nav_path_speed_limit(uint16_t index)
     float remaining_m;
     float speed_m_s;
 
+    /* AY 标定要求进弯前就稳定在目标弯速 sqrt(AY × R)。若直行段沿用
+     * 全局上限，车会先冲到约 2 m/s 再在弯里急刹，入弯超速瞬态会污染
+     * 整个圆弧的横偏、yaw 比和轮速差。这里直行段和弯道统一限到目标
+     * 弯速，制动段再按剩余距离给制动曲线。只影响测试模式 4。 */
+    speed_m_s = sqrtf(NAV_LATERAL_LIMIT_TEST_AY_MPS2 *
+                      NAV_TEST_MEDIUM_TURN_RADIUS_M);
     if (index <= nav_path_medium_brake_start_index)
     {
-        return NAV_TEST_SPEED_MAX_MPS;
+        if (speed_m_s > NAV_TEST_SPEED_MAX_MPS)
+        {
+            speed_m_s = NAV_TEST_SPEED_MAX_MPS;
+        }
+        return (float)((speed_m_s < 0.01f) ? 0.01f : speed_m_s);
     }
     remaining_m = (float)(nav_path_medium_count - 1U - index) *
                   NAV_TEST_MEDIUM_POINT_SPACING_M;

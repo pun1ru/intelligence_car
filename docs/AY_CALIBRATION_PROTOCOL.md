@@ -24,7 +24,9 @@
 沿出弯方向直线制动 2.0 m
 ```
 
-对应参数：
+对应参数（2026-12-06 固件补充：模式 4 的直行段直接把目标速度限到
+`sqrt(AY × R)`，让车加速到位后匀速进弯；否则 2 m 直道会让车冲到约
+2 m/s 再在弯里急刹，45°~135° 窗口被入弯瞬态污染。该改动只影响测试模式）：
 
 ```c
 #define NAV_TEST_PATH_MODE 4U
@@ -130,3 +132,28 @@ V_curve(R) = min(V_MAX, sqrt(AY_race(R) * R))
 ```
 
 最终允许去掉额外的 AY 上下限，但必须让拟合函数本身保持单调，并保证大半径时计算速度不会异常。
+
+## 分析工具
+
+每次跑完用上位机目录下的脚本直接判定（不依赖第三方库）。
+最省事：双击仓库根目录的 `run_ay_analysis.bat`，它自动选 `upper/logs` 里
+最新一趟日志，只提示输入半径和目标 AY，并把结果追加到 `logs/ay_results.csv`。
+
+手动命令行：
+
+```bash
+cd upper
+py -3.14 ay_calibration.py logs/nav_xxx.csv --radius 0.30 --ay 4.60 \
+    --record logs/ay_results.csv
+```
+
+- `--radius` 与固件 `NAV_TEST_MEDIUM_TURN_RADIUS_M` 一致；
+- `--ay` 填烧录时的 `NAV_LATERAL_LIMIT_TEST_AY_MPS2`（日志里没有这个值）；
+- 脚本按上面的合格范围计算圆弧中段速度/AY、整个弯道的横偏/Roll、
+  轮速/IMU yaw 比、左右轮速差、保护/完成状态，输出 PASS/FAIL；
+- `--record` 追加一行到 CSV，当天汇总后按各半径 `AY_last_pass` 拟合；
+- 随时双击根目录 `run_ay_summary.bat`（或 `py -3.14 ay_calibration.py --summary`）：
+  按“连续两趟 PASS”规则自动汇总每个半径的 `last_pass` / `first_fail`，
+  INVALID 记录自动跳过，不需要手记；
+- 遥测 `lift` 位在轮速超过 2 m/s 时会误报，脚本只把它当诊断信息，
+  不参与 PASS/FAIL；真正悬空要靠现场观察。

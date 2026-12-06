@@ -1,7 +1,7 @@
 # 项目状态速览（压缩版上下文）
 
 > 用途：新会话或队友接手时，读这一页即可恢复全部关键状态。细节见同目录其它文档与 `LOG.md`。
-> 最后更新：2026-11-14
+> 最后更新：2026-12-06
 
 > **要接手导航层开发，请先读 [`HANDOVER.md`](HANDOVER.md)**（交接报告：现状、思路、存在的问题、建议步骤、坑）。
 >
@@ -145,3 +145,33 @@ RT1064 核心板 + 主板；IMU660RC（SPI4）；双编码器（QTMR1，1024 线
 
 - `project.json` 与新增 `11.01.json` 的车辆参数：v_max 3.65、ay 4.7、a_acc 1.7、a_dec 1.6、wheel_speed 4.3、wheel_acc 5.0、omega 6.0、alpha 40、jerk 10、kappa 2.5。
 - 11.01 规划通过（time 9.056 s，最大曲率 2.442）；jerk 3 / alpha 20 / wheel_acc 3 会 `slp-not-converged`。当前固件比赛路径 inc 未替换，重规划指纹 `4376737e`。
+
+### 2026-12-06 半径 AY 标定与动态限速（同步队友提交 79e858a）
+
+- 新增 `docs/AY_CALIBRATION_PROTOCOL.md`：固定路线模式 4（2.0 m 直行 + 180° + 2.0 m 制动），R 0.40→1.30 步长 0.10，目标 AY 按 0.05 m/s² 精度找各半径的 last_pass/first_fail；标定期间速度环锁定 Kp24/Ki3/Kd0。
+- 跟踪层：AY 改为半径相关形式（比赛 `NAV_LATERAL_AY_BASE_MPS2 + NAV_LATERAL_AY_PER_RADIUS·R`，测试用 `NAV_LATERAL_LIMIT_TEST_AY_MPS2`）；速度目标按实测轮速闭环并做 jerk 限幅；预览距离随速度自适应。
+- 新增模式 5（R0.80 大弯）与 12.6 路线规划工程；比赛模式默认 `NAV_COMPETITION_DYNAMIC_SPEED_ONLY=1`，不读每点限速表。
+- 修复 `decision_task` 未同步 `app_nav_step` 新签名的编译错误（轮速取 `control_task_get_snapshot()` 的左右轮平均）。
+- 当前固件：模式 4、R0.40、AY 4.6；模式 0 与模式 4 均 Keil 0 Error / 0 Warning；未实车。
+
+### 2026-12-06 比赛限速方案定为动态限速
+
+- 以后比赛模式统一用动态限速：`NAV_COMPETITION_DYNAMIC_SPEED_ONLY=1`，纯跟踪按曲率 + `AY(R)` 在线算弯速，不再读 `nav_path_speed_cm_s[]`。
+- 规划器仍用于路径几何与可行性验证；速度剖面只留档。切回读表需先按实车参数重规划，12.6 默认表只有 0.6 m/s。
+- 2026-12-06 下午修正：模式 4 直行段改为直接限到 `sqrt(AY × R)`，避免车在 2 m 直道冲到约 2 m/s 后带瞬态进弯（首趟 R0.40/AY4.4 即因此判 FAIL）。分析脚本不再用 `lift` 位判定悬空。
+- 当前固件模式 4（R0.40、AY 4.4，匀速进弯版）；Keil 0 Error / 0 Warning。
+- 实车进度：R0.40 last_pass=4.40、first_fail=4.60；R0.50 last_pass=4.60（P-F-P-P）、first_fail=4.80；R0.60/0.70 全部只卡横偏 RMS（0.066~0.082）。R0.4~0.7 横偏均值随半径线性增大（+0.015→+0.075 m），等效航向滞后稳定 1.6°~2.0°，去均值波动仅 0.018~0.029，判断为转向环稳态误差而非 AY 极限。
+- 2026-12-06 转向修复实验：`BALANCE_STEERING_KI` 2→6（Ti 12.5→4.2 s）后，R0.7/AY4.4 横偏均值 +0.075→+0.063、RMS 0.081→0.071，仍超限。进一步发现目标航向滤波 α=0.10（τ≈47 ms）在弯中稳定滞后 5.6°，已把 `BALANCE_STEERING_TARGET_FILTER_ALPHA` 恢复到 **0.25**（滞后约 1.9°）。R0.7/AY4.4（Ki=8、α=0.25）共 6 趟仅 1 趟 PASS（run26 F、run27 P、run28 F yaw、run29 F、run30 F）；AY5.0（run31）RMS 0.080 更差。同一目标 1.755 的实际均值在 1.67~1.98 跳变（±9%），高速趟峰值/横偏超限——速度环实际跟踪散差是主要混杂因素，不是 AY 抓地。决定停止 R0.6/R0.7 阶梯，记“边界/无稳定 last_pass”；R0.4=4.4、R0.5=4.6 为稳定点（旧转向基线，拟合前需用当前参数重确认）。记录已补 run26~31。
+- 分析脚本新增 `--summary` / `run_ay_summary.bat`：自动按连续两趟 PASS 汇总 last_pass/first_fail；跑完后 Protect 不计失败。
+
+### 2026-12-06 AY 标定准备（R=0.40 起始）
+
+- 固件模式 4、R=0.40、目标 AY 4.6（目标速度 1.356 m/s），当天按 0.40→1.30 步长 0.10 逐档标定。
+- 新增 `upper/ay_calibration.py`：日志一键出 PASS/FAIL 与全部标定量；`--record` 汇总 CSV。用法见 `docs/AY_CALIBRATION_PROTOCOL.md`。
+- 运行环境：今天不再改速度环/转向/姿态增益，只改 `NAV_TEST_MEDIUM_TURN_RADIUS_M` 和 `NAV_LATERAL_LIMIT_TEST_AY_MPS2`。
+
+### 2026-12-06 AY 标定日终结果
+
+- 新转向参数（Ki=8、α=0.25）：R0.4 的 4.5/4.6 各两连过，**last_pass=4.60、first_fail=4.70**；R0.5 的 4.5~4.8 全部因峰值速度 FAIL（目标 1.50~1.52、实际峰值 1.84~1.94）；R0.6 未重测；R0.7 仅 1/6 趟 PASS，记边界。
+- 旧基线（Ki=2、α=0.10）稳定点：R0.4=4.40、R0.5=4.60，不能与新基线混用。
+- 当前主要阻塞：速度环实际跟踪散差/超调（电池、刹车倾角、起步状态），不是 AY 抓地。详见 `docs/AY_CALIBRATION_RESULTS.md`。

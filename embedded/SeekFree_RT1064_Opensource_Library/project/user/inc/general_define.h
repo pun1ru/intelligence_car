@@ -26,7 +26,7 @@
 #define NAV_TEST_BRAKE_DISTANCE_M 1.0f
 #define NAV_TEST_SPEED_MAX_MPS 4.5f
 #define NAV_TEST_TURN_SPEED_MPS 4.5f
-#define NAV_LATERAL_LIMIT_TEST_AY_MPS2 4.6f
+#define NAV_LATERAL_LIMIT_TEST_AY_MPS2 4.5f
 #define NAV_TEST_CURVE_SLOW_RADIUS_M 0.01f
 #define NAV_TEST_STRAIGHT_POINT_SPACING_M 0.05f
 #define NAV_TEST_STRAIGHT_BRAKE_START_INDEX 30U
@@ -41,7 +41,8 @@
 #define NAV_TEST_COMPACT_BRAKE_START_INDEX 43U
 #define NAV_TEST_COMPACT_PATH_LAST_INDEX 57U
 #define NAV_TEST_MEDIUM_LEAD_STRAIGHT_M 2.0f
-#define NAV_TEST_MEDIUM_TURN_RADIUS_M 0.40f
+/* AY 标定当天只改这一行：按 0.40→1.30 步长 0.10 逐档测试。 */
+#define NAV_TEST_MEDIUM_TURN_RADIUS_M 0.5f
 #define NAV_TEST_MEDIUM_BRAKE_DISTANCE_M 2.0f
 #define NAV_TEST_MEDIUM_TURN_START_INDEX 40U
 #define NAV_TEST_MEDIUM_BRAKE_START_INDEX 71U
@@ -60,9 +61,14 @@
     ((NAV_TEST_TURN_SPEED_MPS * NAV_TEST_TURN_SPEED_MPS) / \
      (2.0f * NAV_TEST_BRAKE_DISTANCE_M))
 #define NAV_TEST_COMPACT_BRAKE_DECEL_M_S2 1.0f
-/* 比赛路径每点限速表：1 = 读取路径 inc 里的 nav_path_speed_cm_s[]
- * （由 pathplanning 的 nav_path_snippet 按规划器速度剖面导出）；
- * 0 = 回退到手写索引区间。测试模式不受影响。 */
+/* 比赛模式限速方案（2026-12-06 决定：以后统一用动态限速）：
+ * NAV_COMPETITION_DYNAMIC_SPEED_ONLY=1 时，弯速由 pure_pursuit 按前方
+ * 曲率和 AY(R) 在线计算，路径 inc 里的 nav_path_speed_cm_s[] 不参与。
+ * 改成 0 才会去读每点限速表，此时必须先按实车能力重规划导出；
+ * 当前 12.6 路径的表是按 v_max=0.6 的默认规划参数导出的，不能直接使用。
+ * NAV_PATH_SPEED_TABLE_ENABLE 只在 DYNAMIC_SPEED_ONLY=0 时生效：
+ * 1 = 读 nav_path_speed_cm_s[]；0 = 回退到手写索引区间。
+ * 测试模式不受影响。 */
 #define NAV_PATH_SPEED_TABLE_ENABLE 1U
 #define NAV_COMPETITION_DYNAMIC_SPEED_ONLY 1U
 /* 发送时隙：发送任务每 SEND_TASK_PERIOD_MS 醒一次，一个时隙只发一帧。
@@ -195,7 +201,12 @@
  * 再叠加前馈后与角度环一起按 ±BALANCE_ANGLE_PWM_LIMIT(3500) 限幅，
  * 所以大角度转向主要靠 BALANCE_STEERING_FEEDFORWARD_PWM_PER_DEG。 */
 #define BALANCE_STEERING_KP          25.0f
-#define BALANCE_STEERING_KI          2.0f
+/* 2026-12-06：AY 标定发现 R0.5~0.7 弯道稳定外偏（横偏均值随半径线性增大，
+ * 等效航向滞后 1.6~2.0°，去均值波动仅 0.02~0.03）。Kp=25/Ki=2 的积分时间
+ * 常数约 12.5 s，而单个弯只有 1~2 s，积分来不及建立转向力矩。单变量
+ * 实测：Ki=6 时 R0.7 横偏 RMS 0.071，Ki=8 继续验证（目标 <0.06）。
+ * 前馈项乘的是同一个 yaw 误差（等效 P），不改变稳态误差。 */
+#define BALANCE_STEERING_KI          8.0f
 /* 2026-11-11 run07：弯道 0.8 m/s 下 yaw rate ±4.8 rad/s、cross-track 0.105 m，
  * 转向环 Kd=0 欠阻尼。加 2.0 后 run14 弯道 yaw 降到 3.8 rad/s；再加到 3.0
  * （run15/16）后回程反而更抖（return yaw 3.9/6.3 rad/s），所以退回 2.0。
@@ -207,9 +218,11 @@
 /* 路径曲率前馈：按当前速度计算期望 yaw rate
  * (速度 × 曲率)，再对实际 yaw rate 做小增益闭环。 */
 #define BALANCE_STEERING_PATH_RATE_GAIN 2.0f
-/* 导航目标航向的一阶平滑系数（每 5 ms 更新）。只削掉路径点切换造成的
- * 20°级瞬时跳变，稳态弯道和直道修正不受影响。0.25 对应约 17 ms 时间常数。 */
-#define BALANCE_STEERING_TARGET_FILTER_ALPHA 0.10f
+/* 导航目标航向的一阶平滑系数（每 5 ms 更新）。0.25 对应约 17 ms 时间常数。
+ * 2026-12-06：0.10 对应约 47 ms，在弯道目标航向 ~85 deg/s 旋转时稳定滞后
+ * 约 5.6°（用 run23/24 日志复现），是横偏外偏的主要来源；积分无法消除
+ * 滤波目标本身的滞后，故恢复到 0.25。 */
+#define BALANCE_STEERING_TARGET_FILTER_ALPHA 0.25f
 #define BALANCE_STEERING_ENABLE_DEFAULT 0U
 #define CONTROL_PID_D_FILTER_ALPHA   0.6f
 #define BALANCE_SPEED_TILT_FILTER_ALPHA 0.3f

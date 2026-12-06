@@ -17,7 +17,11 @@
 - 锥桶坐标从发车点量；选每个桶的通过侧（桶在车的左侧 L / 右侧 R）；表格顺序就是通过顺序。
 - 起跑线距离、草地分区按场地设置。规则要求起步时车体投影在线前，起跑线距离要按车长确认。
 
-## 3. 车辆能力参数（导出限速表的前提）
+## 3. 车辆能力参数（影响路径优化，不决定比赛速度）
+
+> 2026-12-06 起比赛模式统一走**动态限速**：弯速由固件按路径曲率和
+> `AY(R)` 在线计算，不读规划器的速度剖面。这里的参数仍要按实车标定，
+> 因为它们约束规划器优化出的路径形状和可行性报告。
 
 左侧“车辆”面板当前按实车标定值：
 
@@ -46,19 +50,24 @@
 
 - Ctrl+E 或“导出…”，得到 `trajectory.h/.c`、`nav_path_points.inc`、`trajectory.csv/.json`、`analysis.png`。
 - `nav_path_points.inc` 现在包含两个数组：
-  - `nav_path_points[]`：`{x, y, surface}` 路径点；
+  - `nav_path_points[]`：`{x, y, surface}` 路径点（**当前固件只用这个**）；
   - `nav_path_speed_cm_s[]`：每点速度上限（0.01 m/s，来自规划器速度剖面）。
+    当前比赛模式 `NAV_COMPETITION_DYNAMIC_SPEED_ONLY=1`，**不读这张表**；
+    导出它只是为了留档和可选方案。
 - 导出接口 `nav_path_snippet(plan, speed_scale, speed_min_mps, speed_max_mps)` 可缩放/限幅；
   GUI 和命令行使用默认值（不缩放）。
 
 ## 6. 接进固件
 
 1. 用导出的 inc **整体替换**目标路径 inc（比赛路径是
-   `libraries/myApplication/navigation/nav_path_points_11_01_runup093.inc`）。
-2. `general_define.h`：`NAV_TEST_PATH_MODE=0`（比赛路径）、`NAV_PATH_SPEED_TABLE_ENABLE=1`（读取每点限速表；
-   设 0 回退到旧手写索引区间）。
-3. Keil 保存后编译、烧录。纯跟踪的曲率/制动包络、全局速度上限、目标速度变化率限幅仍然生效，
-   每点限速表只是逐点上限。
+   `libraries/myApplication/navigation/nav_path_points_12_6_9_14.inc`）。
+2. `general_define.h`：`NAV_TEST_PATH_MODE=0`。保持默认
+   `NAV_COMPETITION_DYNAMIC_SPEED_ONLY=1`（动态限速），此时只用到点表，
+   纯跟踪按曲率和 `AY(R)` 在线算弯速，`nav_path_speed_cm_s[]` 不生效。
+3. 如果确实想改用规划器速度剖面，才把 `NAV_COMPETITION_DYNAMIC_SPEED_ONLY=0`、
+   `NAV_PATH_SPEED_TABLE_ENABLE=1`，并确认规划器 vehicle 参数已按实车标定——
+   否则会像 12.6 的默认工程一样整段限到 0.6 m/s。
+4. Keil 保存后编译、烧录。
 
 ## 7. 界面防误触
 

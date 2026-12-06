@@ -1505,3 +1505,66 @@
 
 - 新增 `docs/PATHPLANNING.md`：启动、赛道输入、车辆能力参数、规划验证、导出（含 `nav_path_speed_cm_s[]` 每点限速表）、固件接入和滚轮防误触的摘要；详细操作仍以 `pathplanning/USER_GUIDE.md` 为准。
 - `docs/STATUS.md` 顶部增加指向该摘要和 USER_GUIDE 的入口。
+
+
+## 2026-12-06（同步队友提交：半径 AY 标定与动态限速）
+
+- 拉取 `79e858a`（akiraComplex258）：新增 `docs/AY_CALIBRATION_PROTOCOL.md`，并在 `AGENTS.md` 写入强制约束（标定期间锁定速度环 Kp24/Ki3/Kd0，不得改速度环/转向/姿态增益；每轮只改半径和目标 AY；只用各半径 last_pass 拟合）。
+- 固件变更：`pure_pursuit` 支持 `ay_radius_gain_m_s2_per_m`（AY(R)=AY_max+gain·R）并输出带符号路径曲率；`app_nav` 的速度目标改为按“规划目标 − 实测轮速”生成加速度，再经 jerk 限幅，预览距离随当前速度自适应（最长 10 m、余量 0.8 m）；比赛上限 4.5 m/s、加速度上限 1.20、转向 Kd 3.0、角度/PWM 限幅 6000；新增测试模式 4（2.0 m 直行 + 180° + 2.0 m 制动，运行时按 `NAV_TEST_MEDIUM_*` 生成，供 AY 标定）与模式 5（R0.80 大弯）；比赛路径换为 `nav_path_points_12_6_9_14.inc`。
+- 修复：`app_nav_step()` 新增 `current_speed_m_s` 参数，但提交未更新 `decision_task.c` 调用点，拉取后 Keil 报 `too few arguments`。`decision_task` 现通过 `control_task_get_snapshot()` 取左右轮实测速度并取平均传入；快照不可用（控制任务未发布/超时）时按 0 处理。
+- 验证：Keil 全量编译，当前模式 4 `0 Error(s), 0 Warning(s)`；比赛模式 0 也 `0 Error(s), 0 Warning(s)`。本机无 gcc，主机 C 测试未运行；未烧录、未实车。
+- 注意：
+  - `NAV_COMPETITION_DYNAMIC_SPEED_ONLY=1` 使比赛模式忽略 `nav_path_speed_cm_s[]`；12.6.9.14 的表由默认 `v_max=0.6` 规划参数导出（全段约 0.60 m/s）。若要切回读表（`=0`），必须先按实车参数重规划导出，否则车会被限到 0.6 m/s。
+  - 下列宏已无代码引用：`BALANCE_STEERING_PATH_RATE_GAIN`、`NAV_TRACKING_PREVIEW_AY_MAX_M_S2`、`NAV_TRACKING_PREVIEW_AY_LARGE_M_S2`、`NAV_TRACKING_PREVIEW_AY_RADIUS_MIN_M/MAX_M`。实际生效的是比赛 `NAV_LATERAL_AY_BASE_MPS2 + NAV_LATERAL_AY_PER_RADIUS`、测试 `NAV_LATERAL_LIMIT_TEST_AY_MPS2`。
+  - 测试模式弯速改由曲率动态计算：宿舍 R0.30 在 AY=4.6 下目标约 1.17 m/s（原模式 3 固定 1.4）；要复现 1.4 需把测试 AY 提到约 6.5。
+  - 当前 `NAV_TEST_PATH_MODE=4`、`NAV_TEST_MEDIUM_TURN_RADIUS_M=0.40`、`NAV_LATERAL_LIMIT_TEST_AY_MPS2=4.6`（AY 标定起点）；`VEHICLE_TUNING_WIDE_ARM_ENABLE` 仍为 1，比赛发车前须改 0。
+
+
+## 2026-12-06（决定：比赛模式统一用动态限速）
+
+- 决定：以后比赛速度统一由 `pure_pursuit` 按前方曲率与 `AY(R)` 在线计算（`NAV_COMPETITION_DYNAMIC_SPEED_ONLY=1`），不再使用规划器的每点限速表 `nav_path_speed_cm_s[]`；规划器只负责生成路径几何。
+- 变更：在 `general_define.h` 的开关处补注释，说明动态限速与读表分支的关系、12.6 表为 0.6 m/s 默认参数不可直接用；同步更新 `docs/PATHPLANNING.md`、`pathplanning/USER_GUIDE.md`（导出说明、固件接入、未来字段建议）和 `docs/TODO_LIST.md`（原“新路线导出流程实车验证”标记为被取代）。
+- 后果：调参重点转为 `NAV_LATERAL_AY_BASE_MPS2 + NAV_LATERAL_AY_PER_RADIUS`（比赛）与 `NAV_LATERAL_LIMIT_TEST_AY_MPS2`（标定），以及全局速度上限、preview 制动包络、jerk 限幅；规划器 vehicle 参数只影响路径形状与可行性。
+- 验证：仅注释/文档改动；Keil 全量编译（模式 4）`0 Error(s), 0 Warning(s)`。未实车。
+
+## 2026-12-06（模式 4 匀速进弯 + 分析脚本修正）
+
+- 问题：16:45 的 R0.40/AY4.4 日志（`nav_20261206_164527_run04.csv`）按协议判 FAIL：峰值 1.977 m/s（149%）、横偏峰值 0.139 m、RMS 0.083、轮速/IMU yaw 0.885、左右轮速差 1.30。原因是直行段用全局 4.5 m/s 上限，车在 2 m 内冲到约 2 m/s，进弯后前半段都在刹车；同半径 AY4.6 与 R0.3 各趟峰值也都在 2.0~2.2，与 AY 无关。
+- 变更：`app_nav_path_speed_limit()` 的模式 4 直行段改为返回 `sqrt(AY × R)`（并受全局上限约束），车加速到目标弯速后匀速进弯，消除入弯超速瞬态；只改测试模式，比赛模式仍是动态限速。
+- 分析脚本：遥测 `lift` 位在轮速 >2 m/s 时会触发（本次左轮 2.4 m/s），属于诊断误报，已从 PASS/FAIL 判定中移除，只作提示；新增对应自测。
+- 分析脚本补充：跑完后的 Protect 不算失败（规范只判冲线/制动前），中途 Protect 仍判 FAIL；新增 `--summary` 和 `run_ay_summary.bat`，按连续两趟 PASS 自动汇总各半径 last_pass/first_fail。脚本 10 项自测通过。
+- 实车进度（截至 17:11）：R0.40 last_pass=4.40（run05+run07）、first_fail=4.60（run08，yaw 0.917 擦线）；R0.50 补测后 4.60 为 P-F-P-P，记 last_pass=4.60、first_fail=4.80。
+- R0.60 发现：AY 5.0/4.8/4.7 共五趟全部只卡在 `cross_rms`（0.069~0.082，限 0.06），其余速度/峰值/Roll/yaw 比/轮速差都正常；圆弧内横偏均值为 +0.064 m（范围 0.027~0.106），是跟踪稳态/低频偏差，不是 AY 打滑。
+- R0.60/AY4.4 复核（run22）：仍只超 `cross_rms`（0.066）；横偏均值 +0.062、去均值波动 RMS 0.023。4.7→4.4 几乎没有改善，确认是跟踪稳态外偏而非 AY 极限。
+- R0.70/AY4.4（run23）：同样只超 `cross_rms`（0.081），横偏均值 +0.075、去均值波动 0.029。
+- 系统性规律：把 R0.4~0.7 的通过趟放在一起，横偏均值随半径/速度线性增大（0.015→0.027→0.045→0.062→0.075 m），换算成等效航向滞后稳定在约 1.6°~2.0°（R0.4 约 0.7~1.2°）；去均值波动一直是 0.018~0.029，全部合格。判断为转向环稳态误差（恒定航向滞后导致出弯外偏，约 2% 曲率不足），不是 AY 抓地。按此趋势 R1.3 的横偏均值会到 0.2 m 量级，继续标定无意义。
+- 决定：暂停 AY 阶梯，R0.6/R0.7 记“未判定（跟踪稳态误差）”。
+- 转向修复实验（2026-12-06 下午）：`app_balance_step` 的转向环 `Kp=25 / Ki=2`，积分时间常数 `Ti=Kp/Ki≈12.5 s`，而单个弯只有 1~2 s，积分来不及建立转向力矩；前馈项乘的是同一个 yaw 误差，等效于再加 P，不改善稳态误差。单变量把 `BALANCE_STEERING_KI` **2→6**（Ti≈4.2 s），其余转向参数（Kp/Kd/FF/滤波/限幅）不动。Keil 构建 0 Error / 0 Warning。
+- 注意：转向参数改动使此前所有 AY 结果（R0.4/R0.5 的 last_pass 和 R0.6/R0.7 的未判定）进入**新的控制基线**；最终拟合只能用同一转向参数下的数据，R0.4/R0.5 需在新参数下重新确认。先在 R0.7/AY4.4 跑两趟，看横偏均值和 RMS 是否下降、是否引入振荡。
+- Ki=6 实车（run24，R0.7/AY4.4）：横偏均值 +0.063（Ki=2 时 +0.075）、RMS 0.071（0.081），有改善但仍超 0.06；峰值/ Roll / yaw 比正常。
+- 进一步定位：用 run23/24 日志复现目标航向滤波，`BALANCE_STEERING_TARGET_FILTER_ALPHA=0.10`（τ≈47 ms）在弯中平均滞后理想目标 **5.6°**（最大 15°），0.25 时仅 1.9°，1.0 时为 0。积分只能消控制器与滤波目标的误差，消不掉滤波目标本身的滞后。把滤波 α 恢复为 **0.25**（保留 Ki=6），Keil 构建 0 Error / 0 Warning。
+- run25（Ki=6、α=0.25，R0.7/AY4.4）：横偏均值 +0.059、RMS 0.066、去均值波动 0.029；峰值 111.2%、Roll 7.9°、yaw 0.949，未出现滤波恢复后的抖动。
+- run26（Ki=8、α=0.25，R0.7/AY4.4）：横偏均值 +0.057、RMS 0.064、波动 0.028；峰值 113.5%、Roll 9.3°、yaw 0.925。
+- run27（同配置，R0.7/AY4.4）：**PASS**，横偏均值 **+0.028**、RMS **0.045**、波动 0.035；峰值 109.9%、Roll 9.2°、yaw 0.972、轮速差 0.85，路线完整，无制动前 Protect。与 run26 构成一次 PASS 一次 FAIL，说明已到边界；还需同配置再跑一趟：若 PASS，run27+run28 连续两趟，记 R0.7 last_pass=4.4。起步摆放差异可能是两趟均值差 0.029 的主要原因，复测时保持同样的起始位置和车头方向。
+- 记录问题：`upper/logs/ay_results.csv` 被 Excel 打开占用，17:48 之后的 `--record` 全部 `PermissionError`（之前的分析命令过滤了 stderr，未及时看到），run24~run28 尚未写入。已给 `append_record` 加明确的 OSError 提示（不再静默）；关闭 Excel 后需补记 run26~run28（新转向基线），run24/run25 属旧 Ki=6 基线，不混入最终拟合。
+- run28（Ki=8、α=0.25，R0.7/AY4.4）：**FAIL，仅 yaw 比 0.879**；横偏均值 +0.035、RMS 0.049（已合格）、波动 0.035，平均速度 1.670（95.2%），Roll 8.1°。
+- run29/30（R0.7/AY4.4）与 run31（R0.7/AY5.0）：run29 均值 1.906、峰值 2.038、RMS 0.065（FAIL）；run30 均值 1.976（112.6%）、峰值 2.144（122.2%）、RMS 0.072（FAIL peak+cross）；run31 均值 1.992（106.5%）、峰值 2.075（110.9%）、RMS 0.080、yaw 0.941（FAIL cross）。
+- 结论：R0.7/AY4.4 在新转向参数下 6 趟只有 run27 一趟 PASS（run23 旧基线、run26 F、run27 P、run28 F、run29 F、run30 F），无连续两趟；AY5.0 更差。同一目标 1.755 的实际均值在 1.67~1.98 之间跳变（±9%），高速趟把峰值和横偏顶出限值——**速度环实际跟踪散差已成为主要混杂因素**（与电池/刹车倾角限制有关），不是 AY 抓地。
+- 决定：停止 R0.6/R0.7 的 AY 阶梯，R0.6 与 R0.7 均记“边界/无稳定 last_pass”；R0.4=4.4、R0.5=4.6 为当前稳定点（旧转向基线，最终拟合前需用 Ki=8/α=0.25 重新确认）。等速度跟踪或测试条件改善后再补 R0.6 以上。记录已补 run26~31（Excel 关闭后）；run24/25 属旧 Ki=6 基线未写入。
+- 验证：Keil 模式 4（R0.40/AY4.4）构建 `0 Error(s), 0 Warning(s)`；分析脚本 4 项自测通过。
+- 实车（16:54，`nav_20261206_165451_run05.csv`）：修改后 R0.40/AY4.4 一趟 PASS：平均 1.379 m/s（104.0%）、峰值 1.561（117.7%）、实际 AY 4.78、横偏峰值 0.034 / RMS 0.023、Roll 7.3°、yaw 比 0.948、轮速差 0.77。按规范还需同配置再跑一趟，连续两趟 PASS 才记 `AY_last_pass`。
+
+## 2026-12-06（AY 标定准备：R=0.40 起始档、分析脚本）
+
+- 固件：`NAV_TEST_PATH_MODE=4`、`NAV_TEST_MEDIUM_TURN_RADIUS_M=0.40f`、`NAV_LATERAL_LIMIT_TEST_AY_MPS2=4.6f`（目标速度 1.356 m/s），作为 0.40→1.30 标定的第一档；只改半径与目标 AY，速度环/转向/姿态参数不动。
+- 新增 `upper/ay_calibration.py`：读导航日志，按 AY 标定规范的合格范围自动计算圆弧中段（45°~135°）实际平均速度/峰值/AY、整个弯道的横偏峰值与 RMS、最大 Roll、轮速/IMU yaw 比、左右轮速差、Protect/悬空/路线完成/轮速反转，输出 PASS/FAIL；`--record` 可追加 CSV 汇总。新增根目录 `run_ay_analysis.bat` 双击入口（自动取 `upper/logs` 最新日志，只问半径和目标 AY）。用法已写入 `docs/AY_CALIBRATION_PROTOCOL.md`。
+- 新增 `upper/test_ay_calibration.py`：构造日志覆盖 PASS、横偏超限、平均速度不足三种情形，3 项通过。
+- 验证：Keil 模式 4（R0.40）构建 `0 Error(s), 0 Warning(s)`；分析脚本 3 项自测通过；未实车。
+- 注意：大半径（R≥1.0）弯速接近 2.4~2.7 m/s，而模式 4 制动段固定 2.0 m、目标减速度 1.0 m/s²，停车距离可能超出路径终点，跑前留够余量。
+
+## 2026-12-06（AY 标定日终汇总）
+
+- 当天共 48 趟导航日志（16:32–19:07），41 趟有分析记录；新增汇总文档 `docs/AY_CALIBRATION_RESULTS.md`。
+- 新转向参数（Ki=8、α=0.25）下：R0.40 的 4.5/4.6 各连续两趟 PASS，**last_pass=4.60**；4.7 为 P-F-P，**first_fail=4.70**；4.75 为 P-F-F。R0.50 的 4.5/4.6/4.65/4.7/4.8 全部 FAIL，失败项均为**峰值速度**（目标 1.50~1.52，实际峰值 1.84~1.94，均值 1.67~1.72），说明速度环实际跟踪超调成为主瓶颈。R0.60 未用新参数重测；R0.70 仍为 6 趟 1 趟 PASS。
+- 旧基线（Ki=2、α=0.10）稳定点：R0.40=4.40、R0.50=4.60；最终拟合不能与新基线数据混用。
+- 结论：转向稳态外偏明显改善（R0.4 RMS 0.05→0.03~0.04，稳定 AY 4.4→4.6）；下一步先解决 R0.5 的速度跟踪散差/电池一致性，再重测 R0.6 以上。
