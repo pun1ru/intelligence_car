@@ -593,6 +593,7 @@ static const pure_pursuit_point_t nav_path_points[] =
 #elif (NAV_TEST_PATH_MODE == 4U)
 static pure_pursuit_point_t nav_path_points[NAV_TEST_MEDIUM_MAX_POINTS];
 static uint16_t nav_path_medium_count;
+static uint16_t nav_path_medium_turn_start_index;
 static uint16_t nav_path_medium_brake_start_index;
 static uint8_t nav_path_medium_built;
 
@@ -619,6 +620,7 @@ static void app_nav_path_build_medium_test(void)
         nav_path_points[index].surface = PURE_PURSUIT_SURFACE_FLOOR;
         index++;
     }
+    nav_path_medium_turn_start_index = index;
     for (i = 1U; (i <= arc_steps) &&
                 (index < NAV_TEST_MEDIUM_MAX_POINTS); i++)
     {
@@ -767,6 +769,14 @@ float app_nav_path_speed_limit(uint16_t index)
      * 弯速，制动段再按剩余距离给制动曲线。只影响测试模式 4。 */
     speed_m_s = sqrtf(NAV_LATERAL_LIMIT_TEST_AY_MPS2 *
                       NAV_TEST_MEDIUM_TURN_RADIUS_M);
+    if (index < nav_path_medium_turn_start_index)
+    {
+        speed_m_s += NAV_TEST_TURN_ENTRY_OVERSPEED_MPS;
+        if (speed_m_s > NAV_TEST_SPEED_MAX_MPS)
+        {
+            speed_m_s = NAV_TEST_SPEED_MAX_MPS;
+        }
+    }
     if (index <= nav_path_medium_brake_start_index)
     {
         if (speed_m_s > NAV_TEST_SPEED_MAX_MPS)
@@ -877,7 +887,7 @@ float app_nav_path_accel_limit(uint16_t index)
 {
 #if (NAV_TEST_PATH_MODE != 0U)
     (void)index;
-    return NAV_TRACKING_ACCEL_M_S2;
+    return NAV_TEST_ACCEL_M_S2;
 #else
     /* U 弯出口先缓加速，让航向和横偏收敛，再开放更高加速度。 */
     if ((index >= 229U) && (index <= 309U))
@@ -894,6 +904,13 @@ float app_nav_path_accel_limit(uint16_t index)
 
 float app_nav_path_preview_m(uint16_t index, float current_speed_m_s)
 {
+#if (NAV_TEST_PATH_MODE == 4U)
+    (void)index;
+    (void)current_speed_m_s;
+    /* 模式4的前视速度由固定测试速度上限控制，避免 preview 在直道
+     * 提前把目标压回弯速。 */
+    return 0.0f;
+#else
     float preview_m = NAV_TRACKING_PREVIEW_M;
     float speed_m_s = fabsf(current_speed_m_s);
 
@@ -917,4 +934,5 @@ float app_nav_path_preview_m(uint16_t index, float current_speed_m_s)
         preview_m = NAV_TRACKING_PREVIEW_MAX_M;
     }
     return preview_m;
+#endif
 }

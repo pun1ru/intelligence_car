@@ -139,16 +139,63 @@ static float pure_pursuit_curve_speed(const pure_pursuit_config_t *config,
                                       float curvature)
 {
     float ay_limit;
+    float large_radius_offset;
+    float radius;
     float speed;
 
     if (curvature > PURE_PURSUIT_MIN_CURVATURE)
     {
-        ay_limit = config->ay_max_m_s2;
-        if (config->ay_radius_gain_m_s2_per_m > 0.0f)
+        radius = 1.0f / curvature;
+        if ((config->small_radius_max_m > 0.0f) &&
+            (radius <= config->small_radius_max_m))
         {
-            ay_limit += config->ay_radius_gain_m_s2_per_m / curvature;
+            if (radius <= config->small_radius_min_m)
+            {
+                speed = config->small_radius_min_speed_m_s;
+            }
+            else if (radius <= config->small_radius_knee_m)
+            {
+                speed = config->small_radius_min_speed_m_s +
+                    (radius - config->small_radius_min_m) *
+                    (config->small_radius_knee_speed_m_s -
+                     config->small_radius_min_speed_m_s) /
+                    (config->small_radius_knee_m -
+                     config->small_radius_min_m);
+            }
+            else
+            {
+                speed = config->small_radius_knee_speed_m_s +
+                    (radius - config->small_radius_knee_m) *
+                    (config->small_radius_max_speed_m_s -
+                     config->small_radius_knee_speed_m_s) /
+                    (config->small_radius_max_m -
+                     config->small_radius_knee_m);
+            }
         }
-        speed = sqrtf(ay_limit / curvature);
+        else
+        {
+            ay_limit = config->ay_max_m_s2;
+            if (config->ay_radius_gain_m_s2_per_m > 0.0f)
+            {
+                ay_limit += config->ay_radius_gain_m_s2_per_m * radius;
+            }
+            speed = sqrtf(ay_limit / curvature);
+            if (config->small_radius_max_m > 0.0f)
+            {
+                large_radius_offset =
+                    config->large_radius_speed_offset_m_s;
+                if ((config->large_radius_speed_offset_full_m >
+                     config->small_radius_max_m) &&
+                    (radius < config->large_radius_speed_offset_full_m))
+                {
+                    large_radius_offset *=
+                        (radius - config->small_radius_max_m) /
+                        (config->large_radius_speed_offset_full_m -
+                         config->small_radius_max_m);
+                }
+                speed += large_radius_offset;
+            }
+        }
     }
     else
     {

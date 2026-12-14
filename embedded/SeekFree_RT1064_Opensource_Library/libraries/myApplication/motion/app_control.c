@@ -228,7 +228,9 @@ uint8_t app_control_step(const app_state_t *state,
     uint8_t navigating = 0U;
     uint8_t nav_used = 0U;
     float effective_speed_m_s;
+    float effective_accel_m_s2;
     float effective_yaw_deg;
+    uint8_t accel_command_valid;
 
     if (wheel_test_initialized == 0U)
     {
@@ -370,14 +372,18 @@ uint8_t app_control_step(const app_state_t *state,
                                       state->wheel_feedforward_gain);
     app_balance_set_steering_feedforward(&angle_control,
                                          state->steering_feedforward_gain);
-
     /* NAV_TRACKING_DRIVE_ENABLE 为 0 时只算不动：指令照常发布给上位机看，
      * 但控制环不用它，车保持原地平衡（见 general_define.h 的说明）。 */
     navigating = (state->vehicle_mode == APP_VEHICLE_NAVIGATION) ? 1U : 0U;
     nav_used = ((NAV_TRACKING_DRIVE_ENABLE != 0U) && (nav != NULL) &&
                 (nav->active != 0U) && (navigating != 0U)) ? 1U : 0U;
+    app_balance_set_path_curvature(
+        &angle_control,
+        (nav_used != 0U) ? nav->path_curvature_per_m : 0.0f);
     effective_speed_m_s = (nav_used != 0U) ? nav->target_speed_m_s :
                           state->target_speed_m_s;
+    effective_accel_m_s2 = (nav_used != 0U) ? nav->target_accel_m_s2 : 0.0f;
+    accel_command_valid = nav_used;
     effective_yaw_deg = (nav_used != 0U) ? nav->target_yaw_deg :
                         state->target_yaw_deg;
     /* 跟路线时必须开转向环，否则目标航向根本没人执行。导航状态下没有有效
@@ -388,6 +394,7 @@ uint8_t app_control_step(const app_state_t *state,
         (((state->vehicle_mode == APP_VEHICLE_SUPPORT) ||
           (navigating != 0U)) ? 0U : state->steering_enabled));
     app_balance_step(&angle_control, 1U, effective_speed_m_s,
+                     effective_accel_m_s2, accel_command_valid,
                      attitude->pitch, attitude->pitch_rate_dps,
                      speed_left_m_s, speed_right_m_s,
                      effective_yaw_deg, attitude->yaw,

@@ -98,9 +98,24 @@ void app_nav_init(app_nav_state_t *state)
 #if (NAV_TEST_PATH_MODE != 0U)
     state->config.ay_max_m_s2 = NAV_LATERAL_LIMIT_TEST_AY_MPS2;
     state->config.ay_radius_gain_m_s2_per_m = 0.0f;
+    state->config.small_radius_max_m = 0.0f;
+    state->config.large_radius_speed_offset_m_s = 0.0f;
 #else
     state->config.ay_max_m_s2 = NAV_LATERAL_AY_BASE_MPS2;
     state->config.ay_radius_gain_m_s2_per_m = NAV_LATERAL_AY_PER_RADIUS;
+    state->config.small_radius_min_m = NAV_LATERAL_SMALL_RADIUS_MIN_M;
+    state->config.small_radius_knee_m = NAV_LATERAL_SMALL_RADIUS_KNEE_M;
+    state->config.small_radius_max_m = NAV_LATERAL_SMALL_RADIUS_MAX_M;
+    state->config.small_radius_min_speed_m_s =
+        NAV_LATERAL_SMALL_MIN_SPEED_MPS;
+    state->config.small_radius_knee_speed_m_s =
+        NAV_LATERAL_SMALL_KNEE_SPEED_MPS;
+    state->config.small_radius_max_speed_m_s =
+        NAV_LATERAL_SMALL_MAX_SPEED_MPS;
+    state->config.large_radius_speed_offset_m_s =
+        NAV_LATERAL_LARGE_SPEED_OFFSET_MPS;
+    state->config.large_radius_speed_offset_full_m =
+        NAV_LATERAL_LARGE_SPEED_OFFSET_FULL_RADIUS_M;
 #endif
     state->config.preview_decel_m_s2 = NAV_TRACKING_PREVIEW_DECEL_M_S2;
 #if (NAV_TEST_PATH_MODE != 0U)
@@ -120,6 +135,8 @@ void app_nav_init(app_nav_state_t *state)
      * 加速度限幅从最高速慢慢往下拉，实车先冲到约 1.0 m/s 再急刹。 */
     state->last_speed_m_s = 0.0f;
     state->speed_accel_m_s2 = 0.0f;
+    state->speed_error_integral_mps_s = 0.0f;
+    state->filtered_ay_measured_m_s2 = 0.0f;
     state->last_path_curvature_per_m = 0.0f;
 }
 
@@ -140,6 +157,8 @@ void app_nav_set_enabled(app_nav_state_t *state, uint8_t enabled)
         state->finished_latched = 0U;
         state->last_speed_m_s = 0.0f;
         state->speed_accel_m_s2 = 0.0f;
+        state->speed_error_integral_mps_s = 0.0f;
+        state->filtered_ay_measured_m_s2 = 0.0f;
         state->last_path_curvature_per_m = 0.0f;
     }
 }
@@ -167,6 +186,8 @@ void app_nav_set_paused(app_nav_state_t *state, uint8_t paused)
     state->command = (app_nav_command_t){0};
     state->last_speed_m_s = 0.0f;
     state->speed_accel_m_s2 = 0.0f;
+    state->speed_error_integral_mps_s = 0.0f;
+    state->filtered_ay_measured_m_s2 = 0.0f;
     state->last_path_curvature_per_m = 0.0f;
 }
 
@@ -185,12 +206,129 @@ void app_nav_reset(app_nav_state_t *state)
         state->finished_latched = 0U;
         state->last_speed_m_s = 0.0f;
         state->speed_accel_m_s2 = 0.0f;
+        state->speed_error_integral_mps_s = 0.0f;
+        state->filtered_ay_measured_m_s2 = 0.0f;
         state->last_path_curvature_per_m = 0.0f;
     }
 }
 
+static void app_nav_update_accel_command(app_nav_state_t *state,
+                                         float current_speed_m_s,
+                                         float yaw_rate_rad_s,
+                                         float dt_s)
+{
+    float accel_limit;
+    float accel_change_max;
+    float ay_error;
+    float ay_measured_m_s2;
+    float ay_reference_m_s2;
+    float accel_error_gain;
+    float candidate_integral;
+    float curvature_abs;
+    float desired_accel;
+    float integral_limit;
+    float speed_error;
+
+    if ((state == NULL) || !isfinite(current_speed_m_s) ||
+        !isfinite(yaw_rate_rad_s) || (dt_s <= 0.0f))
+    {
+        return;
+    }
+
+    speed_error = state->command.target_speed_m_s - current_speed_m_s;
+    accel_limit = app_nav_path_accel_limit(state->pursuer.index);
+    integral_limit = (NAV_TRACKING_ACCEL_INTEGRAL_GAIN_M_S3 > 0.0f) ?
+        (accel_limit / NAV_TRACKING_ACCEL_INTEGRAL_GAIN_M_S3) : 0.0f;
+    candidate_integral =
+        state->speed_error_integral_mps_s + speed_error * dt_s;
+    if (candidate_integral > integral_limit)
+    {
+        candidate_integral = integral_limit;
+    }
+    else if (candidate_integral < -integral_limit)
+    {
+        candidate_integral = -integral_limit;
+    }
+
+    curvature_abs = fabsf(state->command.path_curvature_per_m);
+    accel_error_gain = NAV_TRACKING_ACCEL_ERROR_GAIN;
+    if (curvature_abs >=
+        NAV_TRACKING_CURVE_ACCEL_GAIN_FULL_CURVATURE_PER_M)
+    {
+        accel_error_gain *= NAV_TRACKING_CURVE_ACCEL_GAIN_SCALE;
+    }
+    else if (curvature_abs >
+             NAV_TRACKING_CURVE_ACCEL_GAIN_START_CURVATURE_PER_M)
+    {
+        float phase =
+            (curvature_abs -
+             NAV_TRACKING_CURVE_ACCEL_GAIN_START_CURVATURE_PER_M) /
+            (NAV_TRACKING_CURVE_ACCEL_GAIN_FULL_CURVATURE_PER_M -
+             NAV_TRACKING_CURVE_ACCEL_GAIN_START_CURVATURE_PER_M);
+        accel_error_gain *=
+            1.0f + (NAV_TRACKING_CURVE_ACCEL_GAIN_SCALE - 1.0f) * phase;
+    }
+    desired_accel = speed_error *
+        ((speed_error >= 0.0f) ? accel_error_gain :
+                                 NAV_TRACKING_DECEL_ERROR_GAIN);
+    desired_accel += NAV_TRACKING_ACCEL_INTEGRAL_GAIN_M_S3 *
+                     candidate_integral;
+    ay_measured_m_s2 = fabsf(current_speed_m_s * yaw_rate_rad_s);
+    state->filtered_ay_measured_m_s2 +=
+        NAV_TRACKING_AY_FEEDBACK_FILTER_ALPHA *
+        (ay_measured_m_s2 - state->filtered_ay_measured_m_s2);
+    if (curvature_abs >= NAV_TRACKING_AY_MIN_CURVATURE_PER_M)
+    {
+        ay_reference_m_s2 = state->command.target_speed_m_s *
+                            state->command.target_speed_m_s *
+                            curvature_abs;
+        ay_error = ay_reference_m_s2 -
+                   state->filtered_ay_measured_m_s2;
+        if (ay_error > NAV_TRACKING_AY_ERROR_LIMIT_MPS2)
+        {
+            ay_error = NAV_TRACKING_AY_ERROR_LIMIT_MPS2;
+        }
+        else if (ay_error < -NAV_TRACKING_AY_ERROR_LIMIT_MPS2)
+        {
+            ay_error = -NAV_TRACKING_AY_ERROR_LIMIT_MPS2;
+        }
+        desired_accel += NAV_TRACKING_AY_FEEDBACK_GAIN * ay_error;
+    }
+    if (desired_accel > accel_limit)
+    {
+        desired_accel = accel_limit;
+    }
+    else if (desired_accel < -accel_limit)
+    {
+        desired_accel = -accel_limit;
+    }
+    else
+    {
+        state->speed_error_integral_mps_s = candidate_integral;
+    }
+
+    accel_change_max = NAV_TRACKING_JERK_M_S3 * dt_s;
+    if (desired_accel > state->speed_accel_m_s2 + accel_change_max)
+    {
+        state->speed_accel_m_s2 += accel_change_max;
+    }
+    else if (desired_accel <
+             state->speed_accel_m_s2 - accel_change_max)
+    {
+        state->speed_accel_m_s2 -= accel_change_max;
+    }
+    else
+    {
+        state->speed_accel_m_s2 = desired_accel;
+    }
+
+    state->command.target_accel_m_s2 = state->speed_accel_m_s2;
+    state->last_speed_m_s = state->command.target_speed_m_s;
+}
+
 void app_nav_step(app_nav_state_t *state, const app_pose_t *pose,
-                  float current_speed_m_s, float dt_s)
+                  float current_speed_m_s, float yaw_rate_rad_s,
+                  float dt_s)
 {
     pure_pursuit_output_t output;
     uint16_t count;
@@ -198,11 +336,6 @@ void app_nav_step(app_nav_state_t *state, const app_pose_t *pose,
     float lookahead;
     float lookahead_max;
     float speed_limit;
-    float requested_speed_m_s;
-    float speed_error;
-    float desired_accel;
-    float accel_limit;
-    float accel_change_max;
 
     if (state == NULL)
     {
@@ -221,6 +354,8 @@ void app_nav_step(app_nav_state_t *state, const app_pose_t *pose,
          * 恢复后按加速度限幅重新加速。 */
         state->last_speed_m_s = 0.0f;
         state->speed_accel_m_s2 = 0.0f;
+        state->speed_error_integral_mps_s = 0.0f;
+        state->filtered_ay_measured_m_s2 = 0.0f;
         state->last_path_curvature_per_m = 0.0f;
         return;
     }
@@ -280,9 +415,24 @@ void app_nav_step(app_nav_state_t *state, const app_pose_t *pose,
      * v = sqrt(AY_target / kappa)。 */
     state->config.ay_max_m_s2 = NAV_LATERAL_LIMIT_TEST_AY_MPS2;
     state->config.ay_radius_gain_m_s2_per_m = 0.0f;
+    state->config.small_radius_max_m = 0.0f;
+    state->config.large_radius_speed_offset_m_s = 0.0f;
 #else
     state->config.ay_max_m_s2 = NAV_LATERAL_AY_BASE_MPS2;
     state->config.ay_radius_gain_m_s2_per_m = NAV_LATERAL_AY_PER_RADIUS;
+    state->config.small_radius_min_m = NAV_LATERAL_SMALL_RADIUS_MIN_M;
+    state->config.small_radius_knee_m = NAV_LATERAL_SMALL_RADIUS_KNEE_M;
+    state->config.small_radius_max_m = NAV_LATERAL_SMALL_RADIUS_MAX_M;
+    state->config.small_radius_min_speed_m_s =
+        NAV_LATERAL_SMALL_MIN_SPEED_MPS;
+    state->config.small_radius_knee_speed_m_s =
+        NAV_LATERAL_SMALL_KNEE_SPEED_MPS;
+    state->config.small_radius_max_speed_m_s =
+        NAV_LATERAL_SMALL_MAX_SPEED_MPS;
+    state->config.large_radius_speed_offset_m_s =
+        NAV_LATERAL_LARGE_SPEED_OFFSET_MPS;
+    state->config.large_radius_speed_offset_full_m =
+        NAV_LATERAL_LARGE_SPEED_OFFSET_FULL_RADIUS_M;
 #endif
 
     if (pure_pursuit_step(&state->config, &state->pursuer, points, count,
@@ -301,6 +451,24 @@ void app_nav_step(app_nav_state_t *state, const app_pose_t *pose,
         app_nav_wrap_deg(pose->yaw_offset_deg + output.target_heading_deg);
     state->command.cross_track_m = output.cross_track_m;
     state->command.path_curvature_per_m = output.path_curvature_per_m;
+    if (fabsf(output.path_curvature_per_m) >=
+        NAV_TRACKING_CROSS_TRACK_MIN_CURVATURE_PER_M)
+    {
+        float cross_yaw_correction =
+            NAV_TRACKING_CROSS_TRACK_YAW_GAIN_DEG_PER_M *
+            output.cross_track_m;
+        if (cross_yaw_correction > NAV_TRACKING_CROSS_TRACK_YAW_MAX_DEG)
+        {
+            cross_yaw_correction = NAV_TRACKING_CROSS_TRACK_YAW_MAX_DEG;
+        }
+        else if (cross_yaw_correction <
+                 -NAV_TRACKING_CROSS_TRACK_YAW_MAX_DEG)
+        {
+            cross_yaw_correction = -NAV_TRACKING_CROSS_TRACK_YAW_MAX_DEG;
+        }
+        state->command.target_yaw_deg = app_nav_wrap_deg(
+            state->command.target_yaw_deg - cross_yaw_correction);
+    }
     state->command.target_index = output.target_index;
     state->last_path_curvature_per_m = output.path_curvature_per_m;
     speed_limit = app_nav_path_speed_limit(state->pursuer.index);
@@ -359,82 +527,19 @@ void app_nav_step(app_nav_state_t *state, const app_pose_t *pose,
 
         /* 加速度直接由“规划目标速度 - 当前轮速”生成：误差大时加速度大，
          * 接近目标时连续减小，再由 jerk 限幅消除加速度突变。 */
-        requested_speed_m_s = state->command.target_speed_m_s;
-        accel_limit = app_nav_path_accel_limit(state->pursuer.index);
         /* 出弯时实际轮速可能已经高于仍被弯速限制的目标值。前方重新允许
          * 加速后，把目标先对齐到当前实际速度，而不是从旧的低目标一格一格
          * 追上来；对齐只消除虚假的制动等待，不会让目标超过当前轮速。 */
-        if ((requested_speed_m_s > current_speed_m_s) &&
-            (current_speed_m_s >
-             state->last_speed_m_s +
-             NAV_TRACKING_TARGET_CATCHUP_MIN_MPS))
-        {
-            state->last_speed_m_s = current_speed_m_s;
-            state->speed_accel_m_s2 = 0.0f;
-        }
-        speed_error = requested_speed_m_s - current_speed_m_s;
-        desired_accel = speed_error *
-            ((speed_error >= 0.0f) ? NAV_TRACKING_ACCEL_ERROR_GAIN :
-                                     NAV_TRACKING_DECEL_ERROR_GAIN);
-        if (desired_accel > accel_limit)
-        {
-            desired_accel = accel_limit;
-        }
-        else if (desired_accel < -accel_limit)
-        {
-            desired_accel = -accel_limit;
-        }
-        accel_change_max = NAV_TRACKING_JERK_M_S3 * dt_s;
-        if (desired_accel > state->speed_accel_m_s2 + accel_change_max)
-        {
-            state->speed_accel_m_s2 += accel_change_max;
-        }
-        else if (desired_accel <
-                 state->speed_accel_m_s2 - accel_change_max)
-        {
-            state->speed_accel_m_s2 -= accel_change_max;
-        }
-        else
-        {
-            state->speed_accel_m_s2 = desired_accel;
-        }
-        state->command.target_speed_m_s =
-            state->last_speed_m_s + state->speed_accel_m_s2 * dt_s;
         /* 平滑后的命令只能朝请求值移动，不能越过请求值。尤其当请求速度
          * 已经下降、但上一拍仍保留正向加速度时，若按速度差乘积判断，命令
          * 会继续超过 NAV_TEST_SPEED_MAX_MPS。这里显式限制在上一拍与请求值之间。 */
-        if (requested_speed_m_s >= state->last_speed_m_s)
-        {
-            if (state->command.target_speed_m_s <
-                state->last_speed_m_s)
-            {
-                state->command.target_speed_m_s =
-                    state->last_speed_m_s;
-            }
-            if (state->command.target_speed_m_s > requested_speed_m_s)
-            {
-                state->command.target_speed_m_s = requested_speed_m_s;
-            }
-        }
-        else
-        {
-            if (state->command.target_speed_m_s >
-                state->last_speed_m_s)
-            {
-                state->command.target_speed_m_s =
-                    state->last_speed_m_s;
-            }
-            if (state->command.target_speed_m_s < requested_speed_m_s)
-            {
-                state->command.target_speed_m_s = requested_speed_m_s;
-            }
-        }
-        if (state->command.target_speed_m_s < 0.0f)
-        {
-            state->command.target_speed_m_s = 0.0f;
-        }
     }
-    state->last_speed_m_s = state->command.target_speed_m_s;
+    if (state->command.target_speed_m_s < 0.0f)
+    {
+        state->command.target_speed_m_s = 0.0f;
+    }
+    app_nav_update_accel_command(state, current_speed_m_s,
+                                 yaw_rate_rad_s, dt_s);
 }
 
 void app_nav_snapshot(const app_nav_state_t *state, app_nav_command_t *command)

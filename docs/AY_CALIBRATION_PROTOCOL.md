@@ -13,13 +13,14 @@
 6. 不得根据半径自动推导目标 AY；每个半径都必须独立寻找极限。
 7. 不得把目标 AY 超过 `AY_last_pass` 的失败数据用于函数拟合。
 8. 拟合只能使用各半径的 `AY_last_pass`。
+9. 测试模式导航加速度固定为 `NAV_TEST_ACCEL_M_S2=1.6f`，保证2 m直道内能进入稳定速度。
 
 ## 固定测试路线
 
 使用 `NAV_TEST_PATH_MODE=4`：
 
 ```text
-直行 2.0 m
+直行 3.0 m
 右转 180 度
 沿出弯方向直线制动 2.0 m
 ```
@@ -30,10 +31,19 @@
 
 ```c
 #define NAV_TEST_PATH_MODE 4U
-#define NAV_TEST_MEDIUM_LEAD_STRAIGHT_M 2.0f
+#define NAV_TEST_MEDIUM_LEAD_STRAIGHT_M 3.0f
 #define NAV_TEST_MEDIUM_BRAKE_DISTANCE_M 2.0f
-#define NAV_TEST_MEDIUM_MAX_POINTS 192U
+#define NAV_TEST_MEDIUM_MAX_POINTS 256U
 ```
+
+AY 标定阶段入口超速必须为0，避免速度控制瞬态混入横向极限：
+
+```c
+#define NAV_TEST_TURN_ENTRY_OVERSPEED_MPS 0.0f
+```
+
+即直道和圆弧目标都为 `sqrt(AY×R)`。制动能力不足属于比赛运行问题，
+必须在 AY 标定完成后单独测试，不能用于拟合 `AY_limit(R)`。
 
 测试结束后必须将 `NAV_TEST_PATH_MODE` 恢复为 `0U`。
 

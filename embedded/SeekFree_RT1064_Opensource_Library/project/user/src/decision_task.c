@@ -203,7 +203,10 @@ void decision_task(void *pvParameters)
             wheel_speed_m_s = 0.5f * (control_telemetry.left_speed_m_s +
                                       control_telemetry.right_speed_m_s);
         }
-        app_nav_step(&nav_state, &pose_state.pose, wheel_speed_m_s, dt_s);
+        app_nav_step(&nav_state, &pose_state.pose, wheel_speed_m_s,
+                     (attitude_valid != 0U) ?
+                     (attitude.yaw_rate_dps * 0.017453292519943295f) : 0.0f,
+                     dt_s);
 
         /* 不管这一拍算没算，都发布一次：valid 位会告诉上位机数据可不可信 */
         app_pose_snapshot(&pose_state, &snapshot.pose);

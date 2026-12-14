@@ -78,6 +78,14 @@ void app_balance_set_steering_feedforward(app_balance_t *control, float value)
     }
 }
 
+void app_balance_set_path_curvature(app_balance_t *control, float curvature)
+{
+    if ((control != NULL) && isfinite(curvature))
+    {
+        control->path_curvature_per_m = curvature;
+    }
+}
+
 void app_balance_set_steering_enabled(app_balance_t *control, uint8_t enabled)
 {
     if (control != NULL)
@@ -176,9 +184,12 @@ void app_balance_init(app_balance_t *control)
     control->wheel_feedforward_gain = WHEEL_SPEED_FEEDFORWARD_PWM_PER_MPS;
     control->steering_feedforward_gain =
         BALANCE_STEERING_FEEDFORWARD_PWM_PER_DEG;
+    control->path_curvature_per_m = 0.0f;
     control->filtered_target_yaw_deg = 0.0f;
     control->speed_elapsed_ms = 0U;
     control->last_average_speed_m_s = 0.0f;
+    control->filtered_average_speed_m_s = 0.0f;
+    control->curve_speed_damping_authority = 0.0f;
     control->steering_enabled = BALANCE_STEERING_ENABLE_DEFAULT;
     control->steering_target_yaw_valid = 0U;
 }
@@ -197,6 +208,9 @@ void app_balance_reset(app_balance_t *control)
     control->target_tilt_deg = control->base_pitch_deg;
     control->speed_elapsed_ms = 0U;
     control->last_average_speed_m_s = 0.0f;
+    control->filtered_average_speed_m_s = 0.0f;
+    control->curve_speed_damping_authority = 0.0f;
+    control->path_curvature_per_m = 0.0f;
     control->steering_target_yaw_valid = 0U;
 }
 
@@ -264,17 +278,29 @@ void app_balance_angle_step(app_balance_t *control, uint8_t enabled,
 }
 
 void app_balance_step(app_balance_t *control, uint8_t enabled,
-                      float target_speed_m_s, float pitch_deg,
+                      float target_speed_m_s, float target_accel_m_s2,
+                      uint8_t accel_command_valid, float pitch_deg,
                       float pitch_rate_dps, float left_speed_m_s,
                       float right_speed_m_s, float target_yaw_deg,
                       float yaw_deg, float yaw_rate_dps,
                       app_balance_output_t *output)
 {
     float average_speed;
+    float speed_feedback_m_s;
     float speed_dt_s;
     float speed_rate_m_s2;
+    float speed_rate_for_pid_m_s2;
     float yaw_error;
     float steering_pwm;
+    float steering_ff_gain;
+    float path_curvature_abs;
+    float desired_yaw_rate_dps;
+    float path_rate_error_dps;
+    float target_speed_abs;
+    float tilt_command_deg;
+    float steering_authority;
+    float curve_speed_damping_desired;
+    float curve_speed_damping_speed_scale;
 
     if ((control == NULL) || (output == NULL))
     {
@@ -285,6 +311,7 @@ void app_balance_step(app_balance_t *control, uint8_t enabled,
     output->target_tilt_deg = control->base_pitch_deg;
 
     if ((enabled == 0U) || !isfinite(target_speed_m_s) ||
+        ((accel_command_valid != 0U) && !isfinite(target_accel_m_s2)) ||
         !isfinite(pitch_deg) || !isfinite(pitch_rate_dps) ||
         !isfinite(left_speed_m_s) || !isfinite(right_speed_m_s) ||
         !isfinite(target_yaw_deg) || !isfinite(yaw_deg) ||
@@ -296,27 +323,98 @@ void app_balance_step(app_balance_t *control, uint8_t enabled,
         return;
     }
 
+    average_speed = (left_speed_m_s + right_speed_m_s) * 0.5f;
+    target_speed_abs = fabsf(target_speed_m_s);
+    path_curvature_abs = fabsf(control->path_curvature_per_m);
     control->speed_elapsed_ms += BALANCE_ANGLE_PERIOD_MS;
     if (control->speed_elapsed_ms >= BALANCE_SPEED_PERIOD_MS)
     {
-        average_speed = (left_speed_m_s + right_speed_m_s) * 0.5f;
         speed_dt_s = (float)control->speed_elapsed_ms / 1000.0f;
+        control->filtered_average_speed_m_s +=
+            BALANCE_SPEED_FEEDBACK_FILTER_ALPHA *
+            (average_speed - control->filtered_average_speed_m_s);
+        speed_feedback_m_s = control->filtered_average_speed_m_s;
         /*
          * Feed the wheel acceleration into the derivative term.  It used to be
          * hard-wired to zero, which left the speed loop with proportional and
          * integral action only and no way to damp its overshoot.
          */
-        speed_rate_m_s2 = (average_speed - control->last_average_speed_m_s) /
+        speed_rate_m_s2 = (speed_feedback_m_s -
+                           control->last_average_speed_m_s) /
                           speed_dt_s;
-        control->last_average_speed_m_s = average_speed;
-        control->filtered_speed_tilt_deg = control->base_pitch_deg +
-            BALANCE_SPEED_TO_TILT_SIGN * control_pid_step_limits(
-                &control->speed,
-                clamp(target_speed_m_s, BALANCE_SPEED_TARGET_MAX_MPS),
-                average_speed, speed_rate_m_s2,
-                speed_dt_s,
-                BALANCE_TARGET_TILT_FORWARD_MAX_DEG,
-                BALANCE_TARGET_TILT_BACKWARD_MAX_DEG);
+        control->last_average_speed_m_s = speed_feedback_m_s;
+        if (target_speed_abs <=
+            BALANCE_SPEED_CURVE_DAMPING_START_SPEED_MPS)
+        {
+            curve_speed_damping_speed_scale = 0.0f;
+        }
+        else if (target_speed_abs >=
+                 BALANCE_SPEED_CURVE_DAMPING_FULL_SPEED_MPS)
+        {
+            curve_speed_damping_speed_scale = 1.0f;
+        }
+        else
+        {
+            curve_speed_damping_speed_scale =
+                (target_speed_abs -
+                 BALANCE_SPEED_CURVE_DAMPING_START_SPEED_MPS) /
+                (BALANCE_SPEED_CURVE_DAMPING_FULL_SPEED_MPS -
+                 BALANCE_SPEED_CURVE_DAMPING_START_SPEED_MPS);
+        }
+        if (path_curvature_abs <=
+            BALANCE_SPEED_CURVE_START_CURVATURE_PER_M)
+        {
+            curve_speed_damping_desired = 0.0f;
+        }
+        else if (path_curvature_abs >=
+                 BALANCE_SPEED_CURVE_FULL_CURVATURE_PER_M)
+        {
+            curve_speed_damping_desired =
+                curve_speed_damping_speed_scale;
+        }
+        else
+        {
+            curve_speed_damping_desired =
+                curve_speed_damping_speed_scale *
+                (path_curvature_abs -
+                 BALANCE_SPEED_CURVE_START_CURVATURE_PER_M) /
+                (BALANCE_SPEED_CURVE_FULL_CURVATURE_PER_M -
+                 BALANCE_SPEED_CURVE_START_CURVATURE_PER_M);
+        }
+        control->curve_speed_damping_authority +=
+            BALANCE_SPEED_CURVE_DAMPING_FILTER_ALPHA *
+            (curve_speed_damping_desired -
+             control->curve_speed_damping_authority);
+        control->speed.kd =
+            BALANCE_SPEED_CURVE_KD *
+            control->curve_speed_damping_authority;
+        speed_rate_for_pid_m_s2 =
+            clamp(speed_rate_m_s2,
+                  BALANCE_SPEED_CURVE_RATE_LIMIT_M_S2);
+        if (accel_command_valid != 0U)
+        {
+            control_pid_reset(&control->speed);
+            tilt_command_deg =
+                BALANCE_ACCEL_TO_TILT_DEG_PER_MPS2 * target_accel_m_s2 -
+                BALANCE_SPEED_CURVE_KD *
+                control->curve_speed_damping_authority *
+                speed_rate_for_pid_m_s2;
+            tilt_command_deg = clamp(tilt_command_deg,
+                                     BALANCE_TARGET_TILT_MAX_DEG);
+            control->filtered_speed_tilt_deg = control->base_pitch_deg +
+                BALANCE_SPEED_TO_TILT_SIGN * tilt_command_deg;
+        }
+        else
+        {
+            control->filtered_speed_tilt_deg = control->base_pitch_deg +
+                BALANCE_SPEED_TO_TILT_SIGN * control_pid_step_limits(
+                    &control->speed,
+                    clamp(target_speed_m_s, BALANCE_SPEED_TARGET_MAX_MPS),
+                    speed_feedback_m_s, speed_rate_for_pid_m_s2,
+                    speed_dt_s,
+                    BALANCE_TARGET_TILT_FORWARD_MAX_DEG,
+                    BALANCE_TARGET_TILT_BACKWARD_MAX_DEG);
+        }
         control->target_tilt_deg += BALANCE_SPEED_TILT_FILTER_ALPHA *
             (control->filtered_speed_tilt_deg - control->target_tilt_deg);
         control->speed_elapsed_ms = 0U;
@@ -348,7 +446,54 @@ void app_balance_step(app_balance_t *control, uint8_t enabled,
         steering_pwm = control_pid_step(&control->steering,
             yaw_deg + yaw_error, yaw_deg, yaw_rate_dps,
             (float)BALANCE_ANGLE_PERIOD_MS / 1000.0f);
-        steering_pwm += control->steering_feedforward_gain * yaw_error;
+        steering_ff_gain = control->steering_feedforward_gain;
+        if (path_curvature_abs <=
+            BALANCE_STEERING_FF_EXIT_CURVATURE_PER_M)
+        {
+            steering_ff_gain =
+                BALANCE_STEERING_FF_STRAIGHT_PWM_PER_DEG;
+        }
+        else if (path_curvature_abs <
+                 BALANCE_STEERING_FF_FULL_CURVATURE_PER_M)
+        {
+            float phase =
+                (path_curvature_abs -
+                 BALANCE_STEERING_FF_EXIT_CURVATURE_PER_M) /
+                (BALANCE_STEERING_FF_FULL_CURVATURE_PER_M -
+                 BALANCE_STEERING_FF_EXIT_CURVATURE_PER_M);
+
+            steering_ff_gain =
+                BALANCE_STEERING_FF_STRAIGHT_PWM_PER_DEG +
+                (control->steering_feedforward_gain -
+                 BALANCE_STEERING_FF_STRAIGHT_PWM_PER_DEG) * phase;
+        }
+        steering_pwm += steering_ff_gain * yaw_error;
+        if (fabsf(control->path_curvature_per_m) > 0.2f)
+        {
+            desired_yaw_rate_dps =
+                average_speed * control->path_curvature_per_m *
+                57.29577951308232f;
+            path_rate_error_dps = yaw_rate_dps - desired_yaw_rate_dps;
+            steering_pwm -= BALANCE_STEERING_PATH_RATE_GAIN *
+                            path_rate_error_dps;
+        }
+        steering_authority =
+            (target_speed_abs - BALANCE_STEERING_STOP_FADE_START_MPS) /
+            (BALANCE_STEERING_STOP_FADE_END_MPS -
+             BALANCE_STEERING_STOP_FADE_START_MPS);
+        if (steering_authority < 0.0f)
+        {
+            steering_authority = 0.0f;
+        }
+        else if (steering_authority > 1.0f)
+        {
+            steering_authority = 1.0f;
+        }
+        steering_pwm *= steering_authority;
+        if (steering_authority <= 0.0f)
+        {
+            control_pid_reset(&control->steering);
+        }
         steering_pwm *= BALANCE_STEERING_PWM_POLARITY;
         /* Differential steering: equal and opposite torque around the axle.
          * With zero forward speed this produces opposite wheel commands, so

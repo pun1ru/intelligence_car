@@ -184,6 +184,21 @@ class ParamPanel(QWidget):
         finally:
             self._loading = False
 
+    def commit_pending(self) -> None:
+        """Commit text currently being edited in any parameter field.
+
+        QDoubleSpinBox with keyboard tracking disabled emits valueChanged only
+        on Enter or focus loss. Ctrl+S while the caret is still in a field
+        would otherwise save the previous model value.
+        """
+        fields = list(self.spins.values()) + [
+            self.radius_spin,
+            self.tail_spin,
+            self.line_x,
+        ]
+        for spin in fields:
+            spin.interpretText()
+
 
 class ConeTable(QWidget):
     """锥桶表：与场景双向同步。选中行 ↔ 选中图元。"""

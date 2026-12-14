@@ -7,7 +7,7 @@ from pathlib import Path
 os.environ.setdefault("QT_API", "pyside6")
 
 from matplotlib.backends.backend_qtagg import FigureCanvasQTAgg, NavigationToolbar2QT
-from PySide6.QtCore import QTimer, Qt
+from PySide6.QtCore import QSettings, QTimer, Qt
 from PySide6.QtGui import QAction, QActionGroup, QKeySequence
 from PySide6.QtWidgets import (QApplication, QCheckBox, QDockWidget, QFileDialog,
                                QHBoxLayout, QLabel, QMainWindow, QMessageBox, QPlainTextEdit,
@@ -30,7 +30,9 @@ def default_project() -> Project:
 
 
 class MainWindow(QMainWindow):
-    def __init__(self, project: Project | None = None):
+    def __init__(self, project: Project | None = None,
+                 path: Path | None = None,
+                 settings: QSettings | None = None):
         super().__init__()
         self.setWindowTitle("轨迹规划工具 v2 (PySide6)")
         self.resize(1500, 900)
@@ -40,7 +42,8 @@ class MainWindow(QMainWindow):
         self.plan = None
         self.stale = False
         self.job: PlanJob | None = None
-        self.path: Path | None = None
+        self.path = path
+        self.settings = settings or QSettings("smart-car", "pathplanning")
 
         self.tabs = QTabWidget()
         self.tabs.addTab(self.view, "编辑")
@@ -67,6 +70,8 @@ class MainWindow(QMainWindow):
         self.scene.set_mode("select")
         self.view.fit_content()
         self._update_issue()
+        if self.path is not None:
+            self.setWindowTitle(f"{self.windowTitle()} - {self.path.name}")
 
         self.timer = QTimer(self)
         self.timer.timeout.connect(self._poll)
@@ -215,6 +220,7 @@ class MainWindow(QMainWindow):
     def run_plan(self) -> None:
         if self.job is not None and not self.job.finished:
             self.job.cancel()
+        self.params.commit_pending()
         try:
             self.model.project.validate()
         except ConfigError as exc:
@@ -281,13 +287,16 @@ class MainWindow(QMainWindow):
         try:
             self.model.load(Project.load(name))
             self.path = Path(name)
+            self._remember_current_path()
             self.plan = None
             self.scene.show_result(None)
             self.view.fit_content()
+            self.setWindowTitle(f"{self.windowTitle().split(' - ', 1)[0]} - {self.path.name}")
         except ConfigError as exc:
             QMessageBox.warning(self, "打开失败", str(exc))
 
     def save_project(self) -> None:
+        self.params.commit_pending()
         name = str(self.path) if self.path else QFileDialog.getSaveFileName(
             self, "保存工程", "project.json", "工程文件 (*.json)")[0]
         if not name:
@@ -296,11 +305,14 @@ class MainWindow(QMainWindow):
             self.model.project.validate()
             self.model.project.save(name)
             self.path = Path(name)
+            self._remember_current_path()
+            self.setWindowTitle(f"{self.windowTitle().split(' - ', 1)[0]} - {self.path.name}")
             self.state.setText(f"已保存 {name}")
         except (ConfigError, OSError) as exc:
             QMessageBox.warning(self, "保存失败", str(exc))
 
     def export(self) -> None:
+        self.params.commit_pending()
         if self.plan is None:
             QMessageBox.information(self, "提示", "请先规划。")
             return
@@ -331,6 +343,11 @@ class MainWindow(QMainWindow):
             return
         self.state.setText(f"已导出到 {out}（指纹 {fingerprint(self.plan)}）")
 
+    def _remember_current_path(self) -> None:
+        if self.path is not None:
+            self.settings.setValue("last_project", str(self.path.resolve()))
+            self.settings.sync()
+
     def closeEvent(self, event):
         if self.job is not None and not self.job.finished:
             self.job.cancel()
@@ -351,6 +368,18 @@ def main() -> None:
     # 滚轮经过数值/下拉控件时不改参数，改为滚动所在面板；画布缩放不受影响。
     wheel_guard = WheelGuard(app)
     app.installEventFilter(wheel_guard)
-    window = MainWindow()
+    settings = QSettings("smart-car", "pathplanning")
+    project = None
+    path = None
+    last = settings.value("last_project", "", str)
+    if last:
+        candidate = Path(last)
+        if candidate.is_file():
+            try:
+                project = Project.load(candidate)
+                path = candidate
+            except ConfigError:
+                settings.remove("last_project")
+    window = MainWindow(project=project, path=path, settings=settings)
     window.show()
     sys.exit(app.exec())

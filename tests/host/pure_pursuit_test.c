@@ -60,6 +60,14 @@ static pure_pursuit_config_t test_config(void)
     config.preview_m = 0.60f;
     config.ay_max_m_s2 = 0.60f;
     config.ay_radius_gain_m_s2_per_m = 0.0f;
+    config.small_radius_min_m = 0.0f;
+    config.small_radius_knee_m = 0.0f;
+    config.small_radius_max_m = 0.0f;
+    config.small_radius_min_speed_m_s = 0.0f;
+    config.small_radius_knee_speed_m_s = 0.0f;
+    config.small_radius_max_speed_m_s = 0.0f;
+    config.large_radius_speed_offset_m_s = 0.0f;
+    config.large_radius_speed_offset_full_m = 0.0f;
     config.preview_decel_m_s2 = 0.30f;
     config.curve_speed_max_m_s = 0.0f;
     config.goal_radius_m = 0.10f;

@@ -12,7 +12,7 @@ os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
 try:
-    from PySide6.QtCore import QPoint, QPointF, Qt
+    from PySide6.QtCore import QPoint, QPointF, QSettings, Qt
     from PySide6.QtTest import QTest
     from PySide6.QtWidgets import QApplication
     HAVE_QT = True
@@ -22,8 +22,10 @@ except ImportError:  # pragma: no cover
 if HAVE_QT:
     from cli import demo_project
     from planner.geometry import auto_guide
+    from planner.config import Project
+    from ui.main_window import MainWindow
     from ui.model import EditorModel
-    from ui.panels import ConeTable
+    from ui.panels import ConeTable, ParamPanel
     from ui.scene import EditorScene, EditorView, nearest_segment, thin_polyline
 
 _app = None
@@ -310,6 +312,46 @@ class ModelTableTests(unittest.TestCase):
             path = Path(d) / "p.json"
             self.m.project.save(path)
             self.assertEqual(Project.load(path).track.guide, self.m.guide)
+
+
+@unittest.skipUnless(HAVE_QT, "需要 PySide6")
+class ParamPanelTests(unittest.TestCase):
+    def setUp(self):
+        app()
+        self.model = EditorModel(demo_project())
+        self.panel = ParamPanel(self.model)
+
+    def tearDown(self):
+        self.panel.close()
+
+    def test_uncommitted_spinbox_text_is_committed_before_save(self):
+        spin = self.panel.spins[("vehicle", "v_max_m_s")]
+        self.assertEqual(self.model.project.vehicle.v_max_m_s, 0.6)
+        spin.lineEdit().selectAll()
+        QTest.keyClicks(spin, "5.00")
+        self.assertEqual(self.model.project.vehicle.v_max_m_s, 0.6)
+        self.panel.commit_pending()
+        self.assertAlmostEqual(self.model.project.vehicle.v_max_m_s, 5.0)
+
+    def test_save_button_path_commits_and_remembers_project(self):
+        with tempfile.TemporaryDirectory() as d:
+            root = Path(d)
+            project_path = root / "current.json"
+            settings = QSettings(str(root / "settings.ini"),
+                                  QSettings.Format.IniFormat)
+            window = MainWindow(project=demo_project(), path=project_path,
+                                settings=settings)
+            try:
+                spin = window.params.spins[("vehicle", "v_max_m_s")]
+                spin.lineEdit().selectAll()
+                QTest.keyClicks(spin, "5.00")
+                window.save_project()
+                self.assertAlmostEqual(
+                    Project.load(project_path).vehicle.v_max_m_s, 5.0)
+                self.assertEqual(settings.value("last_project"),
+                                 str(project_path.resolve()))
+            finally:
+                window.close()
 
 
 if __name__ == "__main__":

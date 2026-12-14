@@ -54,6 +54,16 @@ typedef struct
     float preview_m;       /* 前方制动距离预览距离；0 = 关闭预览限速 */
     float ay_max_m_s2;     /* 预览限速允许的横向加速度；0 = 关闭 */
     float ay_radius_gain_m_s2_per_m; /* AY(R)=AY_max+gain*R；0=常数AY */
+    /* Optional measured small-radius speed envelope.  A zero
+     * small_radius_max_m disables it and keeps the AY formula unchanged. */
+    float small_radius_min_m;
+    float small_radius_knee_m;
+    float small_radius_max_m;
+    float small_radius_min_speed_m_s;
+    float small_radius_knee_speed_m_s;
+    float small_radius_max_speed_m_s;
+    float large_radius_speed_offset_m_s;
+    float large_radius_speed_offset_full_m;
     float preview_decel_m_s2; /* 预览制动距离用的减速度；0 = 只按弯速（旧行为） */
     float curve_speed_max_m_s; /* 弯道目标上限；0 = 不限。仅在 preview 内检测到
                                 * 弯（κ≥阈值）时生效，直道仍用 speed_max */

@@ -142,8 +142,15 @@ def analyse(rows: list[dict[str, str]], radius_m: float, ay_target: float,
     previous_speed: Optional[float] = None
     last_target_index = -1
     arc_seen = False
+    arc_finished = False
 
     for row in rows:
+        # Pose-only rows repeat pose fields and must not contribute wheel
+        # speeds or a second pass through the arc.  Source-less rows are
+        # retained for synthetic unit tests.
+        source = row.get("source")
+        if (source is not None) and (source != "telemetry"):
+            continue
         # 先更新路径进度再判 Protect：跑完（target_index 到终点）之后的
         # Protect 是收车/静止后摔倒，不属于规范里的“冲线或制动前”失败。
         target_index = _get(row, "nav_target_index")
@@ -171,11 +178,16 @@ def analyse(rows: list[dict[str, str]], radius_m: float, ay_target: float,
         if length is None or left is None or right is None:
             continue
         speed = 0.5 * (left + right)
+        if arc_seen and length > arc_end:
+            # Once the vehicle has left the arc, pose odometry may move
+            # backwards while the vehicle is stopped, picked up, or spun by
+            # hand.  Do not treat that motion as a second pass through the arc.
+            arc_finished = True
         logged_target = _get(row, "nav_target_speed_m_s")
         if logged_target is not None and length > arc_start:
             target_speeds_tail.append(logged_target)
 
-        if arc_start <= length <= arc_end:
+        if not arc_finished and arc_start <= length <= arc_end:
             arc_seen = True
             cross = _get(row, "nav_cross_track_m")
             roll = _get(row, "roll_deg")
@@ -204,7 +216,7 @@ def analyse(rows: list[dict[str, str]], radius_m: float, ay_target: float,
                     stats.reversals += 1
             previous_speed = speed
 
-        if window_start <= length <= window_end:
+        if not arc_finished and window_start <= length <= window_end:
             window_speeds.append(speed)
             stats.rows_window += 1
 
