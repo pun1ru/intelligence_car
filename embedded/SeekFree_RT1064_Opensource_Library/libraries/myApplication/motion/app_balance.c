@@ -133,6 +133,20 @@ static float clamp(float value, float limit)
     return value;
 }
 
+static float clamp_limits(float value, float positive_limit,
+                          float negative_limit)
+{
+    if (value > positive_limit)
+    {
+        return positive_limit;
+    }
+    if (value < -negative_limit)
+    {
+        return -negative_limit;
+    }
+    return value;
+}
+
 static int32_t pwm_value(float value, float polarity, float limit)
 {
     return (int32_t)clamp(value * polarity, limit);
@@ -293,6 +307,7 @@ void app_balance_step(app_balance_t *control, uint8_t enabled,
     float yaw_error;
     float steering_pwm;
     float steering_ff_gain;
+    float steering_speed_abs;
     float path_curvature_abs;
     float desired_yaw_rate_dps;
     float path_rate_error_dps;
@@ -395,12 +410,15 @@ void app_balance_step(app_balance_t *control, uint8_t enabled,
         {
             control_pid_reset(&control->speed);
             tilt_command_deg =
-                BALANCE_ACCEL_TO_TILT_DEG_PER_MPS2 * target_accel_m_s2 -
+                atanf(target_accel_m_s2 / BALANCE_GRAVITY_MPS2) *
+                BALANCE_RAD_TO_DEG -
                 BALANCE_SPEED_CURVE_KD *
                 control->curve_speed_damping_authority *
                 speed_rate_for_pid_m_s2;
-            tilt_command_deg = clamp(tilt_command_deg,
-                                     BALANCE_TARGET_TILT_MAX_DEG);
+            tilt_command_deg = clamp_limits(
+                tilt_command_deg,
+                BALANCE_TARGET_TILT_FORWARD_MAX_DEG,
+                BALANCE_TARGET_TILT_BACKWARD_MAX_DEG);
             control->filtered_speed_tilt_deg = control->base_pitch_deg +
                 BALANCE_SPEED_TO_TILT_SIGN * tilt_command_deg;
         }
@@ -477,8 +495,13 @@ void app_balance_step(app_balance_t *control, uint8_t enabled,
             steering_pwm -= BALANCE_STEERING_PATH_RATE_GAIN *
                             path_rate_error_dps;
         }
+        steering_speed_abs = fabsf(average_speed);
+        if (target_speed_abs > steering_speed_abs)
+        {
+            steering_speed_abs = target_speed_abs;
+        }
         steering_authority =
-            (target_speed_abs - BALANCE_STEERING_STOP_FADE_START_MPS) /
+            (steering_speed_abs - BALANCE_STEERING_STOP_FADE_START_MPS) /
             (BALANCE_STEERING_STOP_FADE_END_MPS -
              BALANCE_STEERING_STOP_FADE_START_MPS);
         if (steering_authority < 0.0f)

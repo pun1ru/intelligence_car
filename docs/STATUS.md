@@ -87,7 +87,7 @@ RT1064 核心板 + 主板；IMU660RC（SPI4）；双编码器（QTMR1，1024 线
 
 ## 2026-11-28 低重心姿态更新
 
-- 零速平衡参考：Pitch=-73.5 deg；BALANCE_ANGLE_TARGET_PITCH_DEG 同为 -73.5 deg。
+- 零速平衡参考：Pitch=-76.5 deg；BALANCE_ANGLE_TARGET_PITCH_DEG 同为 -76.5 deg。
 - 倒地保护：Pitch 超过 `-25 deg` 或低于 `-105 deg`才触发；普通前倾不再使用旧的 45 deg 阈值。
 - 验证状态：代码静态检查、Keil 全量构建和主机 `control_state_test` 均通过，实车 C14、转向轴向和倒地动作尚未验证。
 

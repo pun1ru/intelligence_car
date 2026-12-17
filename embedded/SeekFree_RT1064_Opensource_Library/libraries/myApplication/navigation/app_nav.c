@@ -236,7 +236,9 @@ static void app_nav_update_accel_command(app_nav_state_t *state,
     }
 
     speed_error = state->command.target_speed_m_s - current_speed_m_s;
-    accel_limit = app_nav_path_accel_limit(state->pursuer.index);
+    accel_limit = (speed_error >= 0.0f) ?
+        app_nav_path_accel_limit(state->pursuer.index) :
+        app_nav_path_decel_limit(state->pursuer.index);
     integral_limit = (NAV_TRACKING_ACCEL_INTEGRAL_GAIN_M_S3 > 0.0f) ?
         (accel_limit / NAV_TRACKING_ACCEL_INTEGRAL_GAIN_M_S3) : 0.0f;
     candidate_integral =
@@ -251,7 +253,21 @@ static void app_nav_update_accel_command(app_nav_state_t *state,
     }
 
     curvature_abs = fabsf(state->command.path_curvature_per_m);
-    accel_error_gain = NAV_TRACKING_ACCEL_ERROR_GAIN;
+#if (NAV_TEST_PATH_MODE == 6U)
+    accel_error_gain = NAV_TEST_ACCEL_ERROR_GAIN;
+#else
+    if ((state->pursuer.index >=
+         NAV_COMPETITION_FINAL_STRAIGHT_START_INDEX) &&
+        (state->pursuer.index <= NAV_COMPETITION_FINISH_INDEX))
+    {
+        accel_error_gain =
+            NAV_COMPETITION_FINAL_STRAIGHT_ACCEL_ERROR_GAIN;
+    }
+    else
+    {
+        accel_error_gain = NAV_TRACKING_ACCEL_ERROR_GAIN;
+    }
+#endif
     if (curvature_abs >=
         NAV_TRACKING_CURVE_ACCEL_GAIN_FULL_CURVATURE_PER_M)
     {
@@ -307,7 +323,21 @@ static void app_nav_update_accel_command(app_nav_state_t *state,
         state->speed_error_integral_mps_s = candidate_integral;
     }
 
+#if (NAV_TEST_PATH_MODE == 6U)
+    if (desired_accel < state->speed_accel_m_s2)
+    {
+        accel_change_max =
+            ((desired_accel < 0.0f) ?
+             NAV_TEST_ACCEL_FALL_JERK_M_S3 :
+             NAV_TEST_ACCEL_TRIM_JERK_M_S3) * dt_s;
+    }
+    else
+    {
+        accel_change_max = NAV_TEST_ACCEL_JERK_M_S3 * dt_s;
+    }
+#else
     accel_change_max = NAV_TRACKING_JERK_M_S3 * dt_s;
+#endif
     if (desired_accel > state->speed_accel_m_s2 + accel_change_max)
     {
         state->speed_accel_m_s2 += accel_change_max;
@@ -386,7 +416,8 @@ void app_nav_step(app_nav_state_t *state, const app_pose_t *pose,
         /* 前视距离随速度：慢速时保持已验证的 0.18 m，快起来才看远一点。
          * 用上一拍的速度而不是本拍的：本拍的速度又要靠前视距离算，先有鸡还是先有蛋，
          * 差一拍（10 ms）对跟踪没有影响。 */
-        lookahead = NAV_TRACKING_LOOKAHEAD_TIME_S * state->last_speed_m_s;
+        lookahead = NAV_TRACKING_LOOKAHEAD_TIME_S *
+                    fabsf(current_speed_m_s);
         if (lookahead < NAV_TRACKING_LOOKAHEAD_MIN_M)
         {
             lookahead = NAV_TRACKING_LOOKAHEAD_MIN_M;
@@ -397,7 +428,7 @@ void app_nav_step(app_nav_state_t *state, const app_pose_t *pose,
          * ±3 rad/s 的左右摆。阈值要跟着 SPEED_MAX 走，直道上限降到 0.90 以下时
          * 必须同步下调，否则这条分支永远进不去。 */
         lookahead_max = NAV_TRACKING_LOOKAHEAD_MAX_M;
-        if (state->last_speed_m_s >=
+        if (fabsf(current_speed_m_s) >=
             NAV_TRACKING_LOOKAHEAD_HIGH_SPEED_THRESHOLD_M_S)
         {
             lookahead_max = NAV_TRACKING_LOOKAHEAD_HIGH_SPEED_M;
@@ -410,6 +441,21 @@ void app_nav_step(app_nav_state_t *state, const app_pose_t *pose,
     state->config.lookahead_m = lookahead;
     state->config.preview_m = app_nav_path_preview_m(
         state->pursuer.index, fabsf(current_speed_m_s));
+#if (NAV_TEST_PATH_MODE == 0U)
+    if ((state->pursuer.index >=
+         NAV_COMPETITION_U_TURN_PREVIEW_START_INDEX) &&
+        (state->pursuer.index <
+         NAV_COMPETITION_U_TURN_PREVIEW_END_INDEX))
+    {
+        state->config.preview_decel_m_s2 =
+            NAV_COMPETITION_U_TURN_PREVIEW_DECEL_M_S2;
+    }
+    else
+    {
+        state->config.preview_decel_m_s2 =
+            NAV_TRACKING_PREVIEW_DECEL_M_S2;
+    }
+#endif
 #if (NAV_TEST_PATH_MODE != 0U)
     /* 定半径标定时只设定目标横向加速度，速度由当前曲率自动计算：
      * v = sqrt(AY_target / kappa)。 */
@@ -472,7 +518,7 @@ void app_nav_step(app_nav_state_t *state, const app_pose_t *pose,
     state->command.target_index = output.target_index;
     state->last_path_curvature_per_m = output.path_curvature_per_m;
     speed_limit = app_nav_path_speed_limit(state->pursuer.index);
-    if ((speed_limit > 0.0f) &&
+    if ((speed_limit >= 0.0f) &&
         (state->command.target_speed_m_s > speed_limit))
     {
         state->command.target_speed_m_s = speed_limit;

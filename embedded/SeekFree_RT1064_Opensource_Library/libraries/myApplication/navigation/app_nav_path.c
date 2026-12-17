@@ -651,8 +651,106 @@ static void app_nav_path_build_medium_test(void)
 }
 #elif (NAV_TEST_PATH_MODE == 5U)
 #include "nav_path_points_turn_large.inc"
+#elif (NAV_TEST_PATH_MODE == 6U)
+static pure_pursuit_point_t nav_path_points[
+    NAV_TEST_STRAIGHT_RUNAWAY_MAX_POINTS];
+static uint16_t nav_path_runaway_count;
+static uint8_t nav_path_runaway_built;
+
+static void app_nav_path_build_runaway_test(void)
+{
+    uint16_t index = 0U;
+    uint16_t i;
+    uint16_t steps = (uint16_t)(
+        NAV_TEST_STRAIGHT_RUNAWAY_M /
+        NAV_TEST_STRAIGHT_POINT_SPACING_M + 0.5f);
+
+    for (i = 0U; (i <= steps) &&
+                (index < NAV_TEST_STRAIGHT_RUNAWAY_MAX_POINTS); i++)
+    {
+        nav_path_points[index].x_m =
+            (float)i * NAV_TEST_STRAIGHT_POINT_SPACING_M;
+        nav_path_points[index].y_m = 0.0f;
+        nav_path_points[index].surface = PURE_PURSUIT_SURFACE_FLOOR;
+        index++;
+    }
+    nav_path_runaway_count = index;
+    nav_path_runaway_built = 1U;
+}
 #else
-#include "nav_path_points_12_6_9_14.inc"
+#define nav_path_points nav_path_points_competition_base
+#include "nav_path_points_12_17.inc"
+#undef nav_path_points
+
+static pure_pursuit_point_t nav_path_points[
+    NAV_COMPETITION_PATH_MAX_POINTS];
+static uint16_t nav_path_competition_count;
+static uint8_t nav_path_competition_built;
+
+static void app_nav_path_build_competition(void)
+{
+    const uint16_t base_count = (uint16_t)(
+        sizeof(nav_path_points_competition_base) /
+        sizeof(nav_path_points_competition_base[0]));
+    uint16_t finish_index = NAV_COMPETITION_FINISH_INDEX;
+    uint16_t tail_steps = (uint16_t)(
+        NAV_COMPETITION_POST_FINISH_TAIL_LENGTH_M /
+        NAV_COMPETITION_PATH_POINT_SPACING_M + 0.5f);
+    uint16_t index = 0U;
+    uint16_t i;
+    float x_m;
+    float y_m;
+    float turn_rad =
+        NAV_COMPETITION_POST_FINISH_TURN_DEG * 0.0174532925199433f;
+
+    if (finish_index >= base_count)
+    {
+        finish_index = (uint16_t)(base_count - 1U);
+    }
+    for (i = 0U; (i <= finish_index) &&
+                (index < NAV_COMPETITION_PATH_MAX_POINTS); i++)
+    {
+        nav_path_points[index] = nav_path_points_competition_base[i];
+        index++;
+    }
+
+    x_m = nav_path_points_competition_base[finish_index].x_m;
+    y_m = nav_path_points_competition_base[finish_index].y_m;
+    for (i = 1U; (i <= tail_steps) &&
+                (index < NAV_COMPETITION_PATH_MAX_POINTS); i++)
+    {
+        float s_mid =
+            ((float)i - 0.5f) * NAV_COMPETITION_PATH_POINT_SPACING_M;
+        float progress =
+            s_mid / NAV_COMPETITION_POST_FINISH_TURN_LENGTH_M;
+        float blend;
+        float heading_rad;
+
+        if (progress <= 0.0f)
+        {
+            blend = 0.0f;
+        }
+        else if (progress >= 1.0f)
+        {
+            blend = 1.0f;
+        }
+        else
+        {
+            blend = progress * progress * (3.0f - 2.0f * progress);
+        }
+        /* 返程基线朝 -X（180 deg）；右转在坐标中朝 +Y，航向减小。 */
+        heading_rad = 3.14159265358979f - turn_rad * blend;
+        x_m += NAV_COMPETITION_PATH_POINT_SPACING_M * cosf(heading_rad);
+        y_m += NAV_COMPETITION_PATH_POINT_SPACING_M * sinf(heading_rad);
+
+        nav_path_points[index].x_m = x_m;
+        nav_path_points[index].y_m = y_m;
+        nav_path_points[index].surface = PURE_PURSUIT_SURFACE_FLOOR;
+        index++;
+    }
+    nav_path_competition_count = index;
+    nav_path_competition_built = 1U;
+}
 #endif
 
 uint16_t app_nav_path_count(void)
@@ -663,6 +761,18 @@ uint16_t app_nav_path_count(void)
         app_nav_path_build_medium_test();
     }
     return nav_path_medium_count;
+#elif (NAV_TEST_PATH_MODE == 6U)
+    if (nav_path_runaway_built == 0U)
+    {
+        app_nav_path_build_runaway_test();
+    }
+    return nav_path_runaway_count;
+#elif (NAV_TEST_PATH_MODE == 0U)
+    if (nav_path_competition_built == 0U)
+    {
+        app_nav_path_build_competition();
+    }
+    return nav_path_competition_count;
 #else
 #if (APP_NAV_PATH_DEFINED != 0)
     return (uint16_t)(sizeof(nav_path_points) / sizeof(nav_path_points[0]));
@@ -679,6 +789,16 @@ const pure_pursuit_point_t *app_nav_path_points(void)
     {
         app_nav_path_build_medium_test();
     }
+#elif (NAV_TEST_PATH_MODE == 6U)
+    if (nav_path_runaway_built == 0U)
+    {
+        app_nav_path_build_runaway_test();
+    }
+#elif (NAV_TEST_PATH_MODE == 0U)
+    if (nav_path_competition_built == 0U)
+    {
+        app_nav_path_build_competition();
+    }
 #endif
     return nav_path_points;
 }
@@ -686,24 +806,35 @@ const pure_pursuit_point_t *app_nav_path_points(void)
 float app_nav_path_speed_limit(uint16_t index)
 {
 #if (NAV_TEST_PATH_MODE == 1U)
-    float remaining_m;
-    float speed_m_s;
-
     if (index <= NAV_TEST_STRAIGHT_BRAKE_START_INDEX)
     {
         return NAV_TEST_SPEED_MAX_MPS;
     }
-    remaining_m = NAV_TEST_BRAKE_DISTANCE_M *
-                  (float)(NAV_TEST_STRAIGHT_PATH_LAST_INDEX - index) /
-                  (float)(NAV_TEST_STRAIGHT_PATH_LAST_INDEX -
-                          NAV_TEST_STRAIGHT_BRAKE_START_INDEX);
-    if (remaining_m <= 0.0f)
+    /* 直线极限测试：到制动起点后直接命令目标速度为0，
+     * 由 NAV_TEST_DECEL_LIMIT_M_S2 单独限制最大减速度。 */
+    return 0.0f;
+#elif (NAV_TEST_PATH_MODE == 6U)
+    if (index <= NAV_TEST_STRAIGHT_RUNAWAY_BRAKE_START_INDEX)
     {
-        return 0.01f;
+        return NAV_TEST_SPEED_MAX_MPS;
     }
-    speed_m_s = sqrtf(2.0f * NAV_TEST_BRAKE_DECEL_M_S2 *
-                      remaining_m);
-    return (speed_m_s < 0.01f) ? 0.01f : speed_m_s;
+    if (index >= NAV_TEST_STRAIGHT_RUNAWAY_LAST_INDEX)
+    {
+        return 0.0f;
+    }
+    {
+        float remaining_m =
+            (float)(NAV_TEST_STRAIGHT_RUNAWAY_LAST_INDEX - index) *
+            NAV_TEST_STRAIGHT_POINT_SPACING_M;
+        float speed_m_s = sqrtf(
+            2.0f * NAV_TEST_DECEL_LIMIT_M_S2 * remaining_m);
+
+        if (speed_m_s > NAV_TEST_SPEED_MAX_MPS)
+        {
+            speed_m_s = NAV_TEST_SPEED_MAX_MPS;
+        }
+        return speed_m_s;
+    }
 #elif (NAV_TEST_PATH_MODE == 2U)
     float remaining_m;
     float speed_m_s;
@@ -823,7 +954,32 @@ float app_nav_path_speed_limit(uint16_t index)
     return (speed_m_s < 0.01f) ? 0.01f : speed_m_s;
 #else
 #if (NAV_COMPETITION_DYNAMIC_SPEED_ONLY != 0U)
-    (void)index;
+    if (index > NAV_COMPETITION_FINISH_INDEX)
+    {
+        float speed_max_m_s = NAV_TRACKING_SPEED_MAX_M_S;
+        float stop_distance_m =
+            speed_max_m_s * speed_max_m_s /
+            (2.0f * NAV_COMPETITION_POST_FINISH_DECEL_M_S2);
+        uint16_t brake_steps = (uint16_t)(
+            stop_distance_m /
+            NAV_COMPETITION_PATH_POINT_SPACING_M + 0.5f);
+        uint16_t brake_end_index = (uint16_t)(
+            NAV_COMPETITION_FINISH_INDEX + brake_steps);
+        float remaining_m;
+        float speed_m_s;
+
+        if (index >= brake_end_index)
+        {
+            return 0.0f;
+        }
+        remaining_m =
+            (float)(brake_end_index - index) *
+            NAV_COMPETITION_PATH_POINT_SPACING_M;
+        speed_m_s = sqrtf(
+            2.0f * NAV_COMPETITION_POST_FINISH_DECEL_M_S2 * remaining_m);
+        return (speed_m_s > speed_max_m_s) ?
+            speed_max_m_s : speed_m_s;
+    }
     return NAV_TRACKING_SPEED_MAX_M_S;
 #elif (NAV_PATH_SPEED_TABLE_ENABLE != 0U)
     uint16_t last_index = (uint16_t)(sizeof(nav_path_speed_cm_s) /
@@ -889,16 +1045,33 @@ float app_nav_path_accel_limit(uint16_t index)
     (void)index;
     return NAV_TEST_ACCEL_M_S2;
 #else
-    /* U 弯出口先缓加速，让航向和横偏收敛，再开放更高加速度。 */
-    if ((index >= 229U) && (index <= 309U))
+    if (index > NAV_COMPETITION_FINISH_INDEX)
     {
-        return 1.20f;
+        return 0.0f;
     }
-    if ((index >= 310U) && (index <= 409U))
+    if (index >= NAV_COMPETITION_FINAL_STRAIGHT_START_INDEX)
     {
-        return 1.50f;
+        return NAV_COMPETITION_FINAL_STRAIGHT_ACCEL_M_S2;
     }
-    return 1.60f;
+    if (index <= NAV_COMPETITION_START_STRAIGHT_END_INDEX)
+    {
+        return NAV_COMPETITION_START_ACCEL_M_S2;
+    }
+    return NAV_COMPETITION_ACCEL_M_S2;
+#endif
+}
+
+float app_nav_path_decel_limit(uint16_t index)
+{
+#if ((NAV_TEST_PATH_MODE == 1U) || (NAV_TEST_PATH_MODE == 6U))
+    (void)index;
+    return NAV_TEST_DECEL_LIMIT_M_S2;
+#else
+    if (index >= NAV_COMPETITION_FINAL_STRAIGHT_START_INDEX)
+    {
+        return NAV_COMPETITION_POST_FINISH_DECEL_M_S2;
+    }
+    return NAV_COMPETITION_REGULAR_DECEL_M_S2;
 #endif
 }
 
@@ -913,15 +1086,24 @@ float app_nav_path_preview_m(uint16_t index, float current_speed_m_s)
 #else
     float preview_m = NAV_TRACKING_PREVIEW_M;
     float speed_m_s = fabsf(current_speed_m_s);
+    float preview_decel_m_s2 = NAV_TRACKING_PREVIEW_DECEL_M_S2;
 
     (void)index;
+#if (NAV_TEST_PATH_MODE == 0U)
+    if ((index >= NAV_COMPETITION_U_TURN_PREVIEW_START_INDEX) &&
+        (index < NAV_COMPETITION_U_TURN_PREVIEW_END_INDEX))
+    {
+        preview_decel_m_s2 =
+            NAV_COMPETITION_U_TURN_PREVIEW_DECEL_M_S2;
+    }
+#endif
     if (isfinite(speed_m_s) &&
         (speed_m_s > 0.0f) &&
-        (NAV_TRACKING_PREVIEW_DECEL_M_S2 > 0.0f))
+        (preview_decel_m_s2 > 0.0f))
     {
         float braking_m =
             speed_m_s * speed_m_s /
-            (2.0f * NAV_TRACKING_PREVIEW_DECEL_M_S2);
+            (2.0f * preview_decel_m_s2);
 
         braking_m += NAV_TRACKING_PREVIEW_MARGIN_M;
         if (braking_m > preview_m)

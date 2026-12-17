@@ -30,6 +30,9 @@ float app_nav_path_speed_limit(uint16_t index);
 /* 返回当前路径索引的目标速度加速度上限（m/s²）。 */
 float app_nav_path_accel_limit(uint16_t index);
 
+/* 返回当前路径索引的减速度上限（m/s²）。 */
+float app_nav_path_decel_limit(uint16_t index);
+
 /* 按当前轮速返回曲线制动预览距离（m）。 */
 float app_nav_path_preview_m(uint16_t index, float current_speed_m_s);
 
