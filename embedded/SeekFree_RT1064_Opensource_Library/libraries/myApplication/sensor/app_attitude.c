@@ -8,6 +8,7 @@
 #define APP_IMU_RAD_TO_DEG 57.295779513082f
 
 static madgwick_t attitude_filter;
+static uint8_t attitude_gyro_only = 0U;
 
 static float gyro_bias_dps[3] =
 {
@@ -52,6 +53,11 @@ void app_attitude_apply_gyro_calibration(
     madgwick_reset(&attitude_filter);
 }
 
+void app_attitude_set_gyro_only(uint8_t gyro_only)
+{
+    attitude_gyro_only = (gyro_only != 0U) ? 1U : 0U;
+}
+
 uint8_t app_attitude_step(const app_imu_sample_t *sample, float dt_s,
                           app_attitude_t *attitude)
 {
@@ -75,14 +81,26 @@ uint8_t app_attitude_step(const app_imu_sample_t *sample, float dt_s,
         return 0U;
     }
 
-    madgwick_update(&attitude_filter,
-        (sample->gyro_x_dps - gyro_bias_dps[0]) * APP_IMU_DPS_TO_RAD,
-        (sample->gyro_y_dps - gyro_bias_dps[1]) * APP_IMU_DPS_TO_RAD,
-        (sample->gyro_z_dps - gyro_bias_dps[2]) * APP_IMU_DPS_TO_RAD,
-        sample->acc_x_g,
-        sample->acc_y_g,
-        sample->acc_z_g,
-        dt_s);
+    if (attitude_gyro_only != 0U)
+    {
+        /* 诊断模式：加速度计传 0，madgwick_update 跳过加速度修正，只积分陀螺。 */
+        madgwick_update(&attitude_filter,
+            (sample->gyro_x_dps - gyro_bias_dps[0]) * APP_IMU_DPS_TO_RAD,
+            (sample->gyro_y_dps - gyro_bias_dps[1]) * APP_IMU_DPS_TO_RAD,
+            (sample->gyro_z_dps - gyro_bias_dps[2]) * APP_IMU_DPS_TO_RAD,
+            0.0f, 0.0f, 0.0f, dt_s);
+    }
+    else
+    {
+        madgwick_update(&attitude_filter,
+            (sample->gyro_x_dps - gyro_bias_dps[0]) * APP_IMU_DPS_TO_RAD,
+            (sample->gyro_y_dps - gyro_bias_dps[1]) * APP_IMU_DPS_TO_RAD,
+            (sample->gyro_z_dps - gyro_bias_dps[2]) * APP_IMU_DPS_TO_RAD,
+            sample->acc_x_g,
+            sample->acc_y_g,
+            sample->acc_z_g,
+            dt_s);
+    }
 
     for (axis = 0U; axis < 4U; axis++)
     {

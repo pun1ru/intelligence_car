@@ -956,7 +956,7 @@ float app_nav_path_speed_limit(uint16_t index)
 #if (NAV_COMPETITION_DYNAMIC_SPEED_ONLY != 0U)
     if (index > NAV_COMPETITION_FINISH_INDEX)
     {
-        float speed_max_m_s = NAV_TRACKING_SPEED_MAX_M_S;
+        float speed_max_m_s = NAV_COMPETITION_POST_FINISH_STOP_SPEED_MPS;
         float stop_distance_m =
             speed_max_m_s * speed_max_m_s /
             (2.0f * NAV_COMPETITION_POST_FINISH_DECEL_M_S2);

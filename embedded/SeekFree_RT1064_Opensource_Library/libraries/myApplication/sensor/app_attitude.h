@@ -23,5 +23,8 @@ void app_attitude_apply_calibration(const app_gyro_calibration_result_t *gyro,
                                     const app_accel_calibration_result_t *accel);
 void app_attitude_apply_gyro_calibration(
     const app_gyro_calibration_result_t *gyro);
+/* 诊断用：1 = 后续 madgwick_update 不喂加速度计，只积分陀螺（姿态保持上一拍）。
+ * 2026-12-17 加速不足测试开关，正常使用时必须保持 0。 */
+void app_attitude_set_gyro_only(uint8_t gyro_only);
 
 #endif

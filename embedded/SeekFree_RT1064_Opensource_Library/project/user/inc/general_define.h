@@ -19,6 +19,8 @@
  * 2 = 1.0 m 直行 + R0.4 m 右转 180° + 1.0 m 制动，
  * 3 = 宿舍紧凑测试：1.2 m 直行 + R0.30 m 右转 180° + 0.7 m 制动，
  *     横向占位 0.60 m，适配宽约 0.98 m 的小场地。 */
+/* 2026-12-17 前倾限幅 28° 直线测试已结束（run14/run15 显示前倾过冲到 33~35°
+ * 且轮速冲高、PWM 近限幅，判定 28° 不稳定），恢复比赛路径 0U 与前倾限幅 24°。 */
 #define NAV_TEST_PATH_MODE 0U
 #define NAV_TEST_LEAD_STRAIGHT_M 1.0f
 #define NAV_TEST_TURN_RADIUS_M 0.4f
@@ -97,9 +99,19 @@
 #define NAV_COMPETITION_FINISH_INDEX 403U
 #define NAV_COMPETITION_ACCEL_M_S2 3.20f
 #define NAV_COMPETITION_REGULAR_DECEL_M_S2 1.60f
-#define NAV_COMPETITION_FINAL_STRAIGHT_ACCEL_M_S2 4.0f
+/* 2026-12-17 换普通胎 + jerk 20 后（run19/run20）：最后直道 4.0 指令下实际前倾到
+ * 30~34°（目标 22.2°），run20 在 5.7 m/s 前栽打滑、run19 冲线后回正时也前栽。
+ * 先降回普通段同档 3.2（目标 18.1°）留出前倾余量；run21~23 实测 3.2 前倾最大
+ * pitch -49.8（26°）、无前栽但最后直道约 1.99~2.06 s（4.0 时 run19 为 1.88 s）。
+ * 2026-12-17：3.2→3.6（目标 20.2°），介于两者之间回收一部分时间。 */
+#define NAV_COMPETITION_FINAL_STRAIGHT_ACCEL_M_S2 3.6f
 #define NAV_COMPETITION_FINAL_STRAIGHT_ACCEL_ERROR_GAIN 4.0f
 #define NAV_COMPETITION_POST_FINISH_DECEL_M_S2 2.8f
+/* 2026-12-17 run21：过线后制动入口改 4.5 m/s 试验（过线立即踩 -2.8 m/s²）失败——
+ * 冲线时车还前倾约 24°（pitch -52），目标倾角从 +18° 直接甩到 -16°，角度环 9000 PWM
+ * 把轮子打到 13 m/s 空转、失控。已改回原来的 7.0 入口曲线：过线后 accel_limit=0
+ * 且曲线高于实际速度，目标加速度按下降 jerk 缓慢回 0，车靠阻力减速停车。 */
+#define NAV_COMPETITION_POST_FINISH_STOP_SPEED_MPS 7.0f
 #define NAV_COMPETITION_POST_FINISH_TAIL_LENGTH_M 20.0f
 #define NAV_COMPETITION_POST_FINISH_TURN_DEG 3.0f
 #define NAV_COMPETITION_POST_FINISH_TURN_LENGTH_M 2.0f
@@ -134,6 +146,10 @@
 #define ATTITUDE_EKF_CHI_SQUARE_LIMIT 7.815f
 #define ATTITUDE_EKF_CORRECTION_LIMIT 0.01f
 #define ATTITUDE_MADGWICK_BETA        0.2f
+/* 2026-12-17 加速不足诊断：1 = 导航状态下姿态只用陀螺积分、忽略加速度计修正。
+ * 用于验证持续加速时加速度计是否把 pitch 估偏（指令 +4.0 只得到约 +1.8）。
+ * 仅限直线测试（NAV_TEST_PATH_MODE=6）；正常调车/比赛必须为 0U。 */
+#define ATTITUDE_TEST_GYRO_ONLY_IN_NAV 0U
 #define ATTITUDE_MAX_SAMPLE_GAP_MS    20U
 #define ATTITUDE_MIN_ACCEL_NORM_G     0.3f
 
@@ -365,8 +381,11 @@
 #define NAV_TRACKING_CROSS_TRACK_MIN_CURVATURE_PER_M 0.20f
 #define NAV_TRACKING_TARGET_CATCHUP_MIN_MPS 0.05f
 /* 目标速度使用 jerk 受限的 S 曲线：加速度不会从 0 直接跳到上限，
- * 而是每拍按此斜率逐渐建立或撤销，减少起步超调和进弯前的阶跃。 */
-#define NAV_TRACKING_JERK_M_S3       12.0f
+ * 而是每拍按此斜率逐渐建立或撤销，减少起步超调和进弯前的阶跃。
+ * 2026-12-17 调车：12→20。run02/03 基线里起步前约 0.4 s 几乎不动
+ * （建立 4.0 m/s² 斜坡 0.33 s + 滤波），出弯加速和进弯收油也被斜坡拖慢；
+ * jerk 20 时建立 4.0 约 0.20 s、3.2 约 0.16 s。其余参数不变。 */
+#define NAV_TRACKING_JERK_M_S3       20.0f
 /* 终点前的减速曲线：目标速度 ≤ 增益 × 剩余距离（单位 1/s）。
  * 这条曲线的含义：减速度 = 增益 × 当前速度，所以增益就是"打算用多大减速度停车"。
  *
@@ -446,9 +465,11 @@
 #define NAV_TRACKING_PREVIEW_AY_LARGE_M_S2 6.00f
 #define NAV_TRACKING_PREVIEW_AY_RADIUS_MIN_M 0.30f
 #define NAV_TRACKING_PREVIEW_AY_RADIUS_MAX_M 0.80f
-/* 比赛模式统一使用固定横向加速度：v = sqrt(7.5 * R)。
+/* 比赛模式统一使用固定横向加速度：v = sqrt(8.0 * R)。
+ * 2026-12-17：7.5→8.0。run22 弯区实际跑到目标之上 0.2~0.5 m/s 仍稳
+ * （cross-track≤0.075 m、roll≤14.3°），把弯速目标提 3.3%（弯区理想时间 3.68→3.56 s）。
  * 小半径查表和 AY(R) 增量暂时关闭，保留宏供后续回退。 */
-#define NAV_LATERAL_AY_BASE_MPS2 7.50f
+#define NAV_LATERAL_AY_BASE_MPS2 8.00f
 #define NAV_LATERAL_AY_PER_RADIUS 0.0f
 #define NAV_LATERAL_SMALL_RADIUS_MIN_M 0.40f
 #define NAV_LATERAL_SMALL_RADIUS_KNEE_M 0.60f

@@ -4,6 +4,7 @@
 #include "app_calibration.h"
 #include "general_define.h"
 #include "receive_task.h"
+#include "state_task.h"
 #include "task.h"
 #include "task_metrics.h"
 #include <math.h>
@@ -175,6 +176,19 @@ void estimate_task(void *pvParameters)
                 }
                 last_estimated_sample = sample.sample_count;
                 last_sample_tick = sample.capture_tick;
+#if (ATTITUDE_TEST_GYRO_ONLY_IN_NAV != 0U)
+                {
+                    app_state_t vehicle_state;
+                    uint8_t gyro_only = 0U;
+
+                    if ((state_task_get_snapshot(&vehicle_state) != 0U) &&
+                        (vehicle_state.vehicle_mode == APP_VEHICLE_NAVIGATION))
+                    {
+                        gyro_only = 1U;
+                    }
+                    app_attitude_set_gyro_only(gyro_only);
+                }
+#endif
                 if (app_attitude_step(&sample,
                                       (float)elapsed_ticks / (float)configTICK_RATE_HZ,
                                       &attitude) != 0U)
